@@ -1,0 +1,5 @@
+# Development tools on top of requirements.txt (pytest is already there).
+-r requirements.txt
+ruff==0.14.10
+mypy==1.19.1
+types-PyYAML

@@ -31,18 +31,45 @@ class SubtaskResult(TypedDict):
     documents: list[dict[str, Any]]
     rewrites_used: int
     no_relevant_sources: bool
+    rag_steps: list[dict[str, str]]  # the RAG subgraph's own steps (retrieve, grade, rewrite), in order
+
+
+def merge_dicts(left: dict | None, right: dict | None) -> dict:
+    """Reducer: parallel research branches each add their own sub-task's entry."""
+    return {**(left or {}), **(right or {})}
+
+
+def merge_totals(left: dict | None, right: dict | None) -> dict:
+    """Reducer for ``timings`` / ``call_counts``: every node writes the run's running
+    totals, which only grow, so the per-key maximum is the latest total."""
+    merged = dict(left or {})
+    for key, value in (right or {}).items():
+        merged[key] = max(merged.get(key, value), value)
+    return merged
+
+
+class ResearchTask(TypedDict):
+    """What one parallel ``research_subtask`` branch receives (a LangGraph ``Send``)."""
+
+    index: int  # position of the sub-task in ``subtasks``
+    subtask: str
+    attempt: int  # 1 = first search, 2 = the broadened extra search
 
 
 class WorkflowState(TypedDict, total=False):
     question: str
     subtasks: list[str]
-    results: dict[int, SubtaskResult]
-    attempts: dict[int, int]
-    current: int
+    results: Annotated[dict[int, SubtaskResult], merge_dicts]
+    attempts: Annotated[dict[int, int], merge_dicts]
     compliance_params: dict[str, str]
     compliance_result: dict[str, Any]
+    rule_evidence: list[dict[str, Any]]  # chunks from the documents behind the evaluated rules
     answer: str
+    answer_attempts: int  # drafts written by synthesize_answer (at most 2)
+    answer_feedback: str | None  # why verify_answer rejected the last draft
+    verification: dict[str, Any]  # verify_answer's result, see govassist.workflow
     sources: list[SourceEntry]
     steps: Annotated[list[StepRecord], operator.add]
-    timings: dict[str, float]
+    timings: Annotated[dict[str, float], merge_totals]
+    call_counts: Annotated[dict[str, int], merge_totals]
     error: str | None

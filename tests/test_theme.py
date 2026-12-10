@@ -293,12 +293,12 @@ def test_typography_composites_match_tokens(theme):
         name: _resolve(TOKENS["typography"][name]["$value"])
         for name in ("display", "h1", "h2", "h3", "body", "bodySmall", "caption", "code")
     }
-    assert theme.TYPOGRAPHY == expected
+    assert expected == theme.TYPOGRAPHY
 
 
 def test_shadows_are_css_from_tokens(theme):
     expected = {name: _shadow_css(token["$value"]) for name, token in TOKENS["shadow"].items()}
-    assert theme.SHADOW == expected
+    assert expected == theme.SHADOW
 
 
 def test_hero_gradient_from_tokens(theme):

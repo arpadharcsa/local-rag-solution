@@ -56,7 +56,8 @@ def test_dummy_extract_params_undeterminable_gives_nulls():
 
 
 def test_dummy_answer_is_template_from_chunks():
-    prompt = "Question: x\nContext:\n- [a.md] EU only\n- [b.md] No third party\nCompliance: FAIL DR-01\nUnanswered: sub-task 2"
+    prompt = ("Question: x\nContext:\n- [a.md] EU only\n- [b.md] No third party\n"
+              "Compliance: FAIL DR-01\nUnanswered: sub-task 2")
     answer = llm.get_llm().invoke("answer", prompt)
     for needle in ("a.md", "b.md", "DR-01", "Unanswered"):
         assert needle in answer
@@ -133,8 +134,9 @@ def test_ollama_mode_uses_local_model_without_api_key(monkeypatch):
     fake = _FakeChat()
     built = {}
 
-    def fake_build(model, base_url, timeout):
+    def fake_build(model, base_url, timeout, max_tokens):
         built.update(model=model, base_url=base_url, timeout=timeout)
+        built.setdefault("max_tokens", {})[max_tokens] = True
         return fake
 
     monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
@@ -166,3 +168,60 @@ def test_model_name_present_matching():
 def test_provider_switch_via_env(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "dummy")
     assert llm.get_llm().mode == "dummy"
+
+
+# ---- re-probe: an Ollama that becomes ready later is picked up without a restart ----
+def test_fallback_is_reprobed_and_switches_to_ollama_once_ready(monkeypatch, caplog):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_REPROBE_SECONDS", "0")
+    tags = []  # the model is still downloading
+    probes = []
+    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: probes.append(1) or list(tags))
+    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: _FakeChat())
+    assert llm.get_llm().mode == "dummy"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="govassist.llm"):
+        assert llm.get_llm().mode == "dummy"  # re-probed, still not pulled
+    assert len(probes) == 2
+    assert all(r.levelno == logging.INFO for r in caplog.records if "not pulled" in r.message)  # no warning spam
+    tags.append("llama3.2:3b")  # the pull finished
+    with caplog.at_level(logging.WARNING, logger="govassist.llm"):
+        client = llm.get_llm()
+    assert client.mode == "ollama"
+    assert any("switched from the dummy fallback" in r.message for r in caplog.records)
+    assert llm.get_llm() is client and len(probes) == 3  # a working Ollama is not probed again
+
+
+def test_fallback_is_not_reprobed_before_the_interval(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLLAMA_REPROBE_SECONDS", "60")
+    probes = []
+    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: probes.append(1) or [])
+    first = llm.get_llm()
+    assert llm.get_llm() is first and len(probes) == 1
+
+
+def test_explicit_dummy_is_never_reprobed(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "dummy")
+    monkeypatch.setenv("OLLAMA_REPROBE_SECONDS", "0")
+    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: pytest.fail("dummy mode must not ping Ollama"))
+    first = llm.get_llm()
+    assert llm.get_llm() is first
+
+
+def test_every_prompt_kind_has_an_output_cap(monkeypatch):
+    """A small model can loop; every Ollama call must have a num_predict cap."""
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    caps = {}
+    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
+    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: caps.setdefault(n, object()))
+    client = llm.get_llm()
+    assert set(llm.MAX_TOKENS) == set(llm.PROMPT_KINDS)
+    assert all(0 < n <= 1000 for n in llm.MAX_TOKENS.values())
+    assert llm.MAX_TOKENS["grade"] <= 10 and llm.MAX_TOKENS["judge"] <= 10  # one-word answers
+    assert set(client._chats) == set(llm.PROMPT_KINDS)
+
+
+def test_ollama_client_passes_the_cap_to_chatollama():
+    chat = llm._build_chat_model("llama3.2:3b", "http://localhost:11434", 30, 64)
+    assert chat.num_predict == 64 and chat.temperature == 0

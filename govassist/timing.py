@@ -17,7 +17,7 @@ import contextvars
 import functools
 import threading
 import time
-from typing import Callable, Iterator
+from collections.abc import Callable, Iterator
 
 
 class TimingAccumulator:

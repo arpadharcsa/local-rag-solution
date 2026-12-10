@@ -189,13 +189,18 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     assert "split into 3 sub-tasks" in rows[0]
     assert names[1] == "Extract compliance parameters"
     assert "customer_pii" in rows[1]
-    assert [n for n in names if n.startswith("Research sub-task")] == [
+    # the sub-tasks are researched in parallel: rows appear as each one finishes
+    assert sorted(n for n in names if n.startswith("Research sub-task")) == [
         "Research sub-task 1",
         "Research sub-task 2",
         "Research sub-task 3",
     ]
+    research = [i for i, n in enumerate(names) if n.startswith("Research sub-task")]
+    assert max(research) < names.index("Completeness check")  # all branches finish before the join
+    for i in research:  # the RAG subgraph's own steps, nested under each research row
+        assert "↳ Retrieve: query=" in rows[i] and "↳ Grade: " in rows[i]
     assert "Completeness check" in names
-    assert names[-2:] == ["Compliance check", "Synthesize answer"]
+    assert names[-4:] == ["Compliance check", "Collect rule evidence", "Synthesize answer", "Verify answer"]
     assert names.index("Compliance check") > max(i for i, n in enumerate(names) if n == "Completeness check")
     assert "Searching again" not in names
 
@@ -210,7 +215,7 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     (table,) = assistant.dataframe
     df = table.value
     assert list(df.columns) == ["Rule", "Result", "Explanation", "Source"]
-    by_rule = dict(zip(df["Rule"], df["Result"]))
+    by_rule = dict(zip(df["Rule"], df["Result"], strict=True))
     assert by_rule["DR-01"] == "✕ Fail" and by_rule["AI-03"] == "✕ Fail"
     assert set(df["Result"]) <= {"✓ Pass", "✕ Fail"}  # icon plus text, never colour alone
     assert "data-residency-policy.md" in set(df["Source"])

@@ -1,5 +1,6 @@
 """USR-002-02: deterministic compliance-check tool and its rules file."""
 import copy
+from pathlib import Path
 
 import pytest
 import yaml
@@ -172,5 +173,5 @@ def test_every_rule_source_is_a_file_in_the_knowledge_base():
 def test_tool_does_not_use_eval():
     from govassist.compliance import tool
 
-    source = open(tool.__file__, encoding="utf-8").read()
+    source = Path(tool.__file__).read_text(encoding="utf-8")
     assert "eval(" not in source and "exec(" not in source

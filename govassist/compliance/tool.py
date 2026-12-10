@@ -106,8 +106,8 @@ def _check_compliance(
 class _CallableTool(StructuredTool):
     """A LangChain tool that can also be called like the plain function it wraps."""
 
-    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
-        return self.func(*args, **kwargs)  # type: ignore[misc]
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.func(*args, **kwargs)  # type: ignore[misc]  # func is set by from_function
 
 
 check_compliance = _CallableTool.from_function(

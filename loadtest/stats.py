@@ -31,10 +31,11 @@ def percentile(values: Iterable[float], p: float) -> float | None:
 
 def latency_summary(latencies: list[float]) -> dict[str, float | None]:
     if not latencies:
-        return {"p50": None, "p95": None, "max": None, "mean": None}
+        return {"p50": None, "p95": None, "p99": None, "max": None, "mean": None}
     return {
         "p50": percentile(latencies, 50),
         "p95": percentile(latencies, 95),
+        "p99": percentile(latencies, 99),
         "max": max(latencies),
         "mean": sum(latencies) / len(latencies),
     }
@@ -68,3 +69,25 @@ def bottleneck(averages: dict[str, float]) -> str | None:
     if not averages or not any(averages.values()):
         return None
     return max(averages, key=lambda s: averages[s])
+
+
+def llm_breakdown(timings: list[dict[str, float]], counts: list[dict[str, int]]) -> dict[str, dict[str, float]]:
+    """Per LLM call kind, averaged over runs: calls per query, seconds per query, seconds per call.
+
+    ``timings`` and ``counts`` are the runs' ``timings`` and ``call_counts``; kinds are the
+    ``llm.<prompt_kind>`` stages, returned without the prefix, most time first.
+    """
+    if not timings:
+        return {}
+    kinds = sorted({k for t in timings for k in t if k.startswith("llm.")})
+    n = len(timings)
+    out = {}
+    for kind in kinds:
+        seconds = sum(t.get(kind, 0.0) for t in timings)
+        calls = sum(c.get(kind, 0) for c in counts)
+        out[kind.removeprefix("llm.")] = {
+            "calls_per_query": calls / n,
+            "seconds_per_query": seconds / n,
+            "seconds_per_call": seconds / calls if calls else 0.0,
+        }
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["seconds_per_query"]))

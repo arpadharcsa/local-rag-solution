@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 from loadtest import run as loadtest
 from loadtest import stats
 
@@ -36,7 +37,7 @@ def test_percentiles_on_a_known_list():
 def test_percentile_of_nothing_is_none():
     assert stats.percentile([], 50) is None
     summary = stats.latency_summary([])
-    assert summary == {"p50": None, "p95": None, "max": None, "mean": None}
+    assert summary == {"p50": None, "p95": None, "p99": None, "max": None, "mean": None}
 
 
 def test_latency_summary_and_throughput():
@@ -222,3 +223,50 @@ def test_committed_report_names_a_bottleneck_and_one_or_two_suggestions():
     assert 1 <= len(suggestions) <= 2
     report = json.loads((ROOT / "loadtest" / "report.json").read_text(encoding="utf-8"))
     assert 50 <= report["queries"] <= 200 and report["bottleneck"]
+
+
+# ------------------------------------------- cold start: warm-up before timing
+def test_real_workflow_run_is_warmed_up_before_timing(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(loadtest, "_warm_up", lambda: calls.append("warm") or 3.5)
+    monkeypatch.setattr(loadtest, "_workflow_run", lambda q: calls.append("query") or _ok(q))
+    md, js = tmp_path / "report.md", tmp_path / "report.json"
+    loadtest.main(["--queries", "50", "--concurrency", "2", "--out", str(md), "--json", str(js)])
+
+    assert calls[0] == "warm" and calls.count("warm") == 1 and calls.count("query") == 50
+    assert json.loads(js.read_text(encoding="utf-8"))["warmup_s"] == 3.5
+    assert "Warm-up" in md.read_text(encoding="utf-8") and "3.50 s" in md.read_text(encoding="utf-8")
+
+
+def test_injected_run_fn_is_not_warmed_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(loadtest, "_warm_up", lambda: pytest.fail("warm-up must not run for a fake"))
+    md, js = tmp_path / "report.md", tmp_path / "report.json"
+    loadtest.main(["--queries", "50", "--out", str(md), "--json", str(js)], run_fn=_ok)
+    assert "Warm-up" not in md.read_text(encoding="utf-8")
+
+
+
+# ------------------------------------------- LLM calls by kind (bottleneck depth)
+def test_llm_breakdown_averages_calls_and_seconds_per_kind():
+    timings = [{"llm.grade": 4.0, "llm.answer": 6.0, "retrieval": 0.1}, {"llm.grade": 2.0, "llm.answer": 8.0}]
+    counts = [{"llm.grade": 8, "llm.answer": 1, "retrieval": 2}, {"llm.grade": 4, "llm.answer": 1}]
+    out = stats.llm_breakdown(timings, counts)
+    assert list(out) == ["answer", "grade"]  # most time first
+    assert out["answer"] == pytest.approx({"calls_per_query": 1.0, "seconds_per_query": 7.0, "seconds_per_call": 7.0})
+    assert out["grade"] == pytest.approx({"calls_per_query": 6.0, "seconds_per_query": 3.0, "seconds_per_call": 0.5})
+    assert stats.llm_breakdown([], []) == {}
+
+
+def test_report_lists_llm_calls_by_kind_and_subtasks_per_query(tmp_path):
+    def run(question):
+        return {"answer": "ok", "subtasks": ["a", "b"], "timings": dict(TIMINGS),
+                "call_counts": {"llm.answer": 1, "retrieval": 3}}
+
+    md, js = tmp_path / "report.md", tmp_path / "report.json"
+    loadtest.main(["--queries", "50", "--out", str(md), "--json", str(js)], run_fn=run)
+    text = md.read_text(encoding="utf-8")
+    assert "## LLM calls by kind" in text
+    assert "| answer | 1.0 | 6.000 s | 6.000 s |" in text
+    assert "Sub-tasks per query: 2.00; searches per query: 3.00." in text
+    assert "| p99 latency |" in text
+    assert json.loads(js.read_text(encoding="utf-8"))["llm_by_kind"]["answer"]["calls_per_query"] == 1.0

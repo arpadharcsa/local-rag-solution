@@ -2,7 +2,9 @@
 #   Dummy LLM only (no model, instant start):  LLM_PROVIDER=dummy docker compose up -d --build
 #   Real local LLM in a container:             docker compose --profile llm up -d --build
 #   Ollama already running on this machine:    OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
-# If Ollama cannot be reached the app falls back to the dummy LLM and shows a warning.
+# If Ollama cannot be reached the app falls back to the dummy LLM and shows a warning; it
+# probes Ollama again every 30 s (OLLAMA_REPROBE_SECONDS), so it switches to the local
+# model on its own once the `llm` profile has pulled it.
 # No secrets in this file.
 
 services:
@@ -17,6 +19,10 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
     extra_hosts:
       - "host.docker.internal:host-gateway"   # reach an Ollama on the Docker host (Linux too)
+    depends_on:
+      ollama:                      # only with the `llm` profile; without it the app starts alone
+        condition: service_started
+        required: false
     volumes:
       - chroma_data:/app/.chroma   # start.sh builds the index here on first start if empty
     restart: unless-stopped
@@ -28,8 +34,12 @@ services:
       start_period: 90s
 
   ollama:
-    image: ollama/ollama:latest    # pin a digest before any long-lived use
+    image: ollama/ollama:0.32.14   # pinned; bump deliberately
     profiles: ["llm"]
+    environment:
+      # Default 1 = one request at a time: parallel sub-tasks and concurrent users queue.
+      # 4 = up to 4 requests decoded together (more KV-cache memory; see README load test).
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-4}
     volumes:
       - ollama_data:/root/.ollama
     restart: unless-stopped
@@ -41,7 +51,7 @@ services:
 
   # One-shot: pulls the model into the ollama volume, then exits.
   ollama-pull:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.32.14
     profiles: ["llm"]
     depends_on:
       ollama:

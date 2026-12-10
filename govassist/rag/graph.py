@@ -4,10 +4,13 @@
     rag_graph.invoke({"question": "Which region may we host customer data in?"})
     # -> {documents, rewrites_used, steps, no_relevant_sources}
 
-Input is ``{question}`` only; the output has exactly the four keys of
-:class:`govassist.rag.state.RagOutput`. Grading: the LLM answers yes/no per chunk in
-ollama mode; in dummy mode a chunk is relevant when its cosine distance is at most
-``config.DUMMY_RELEVANCE_MAX_DISTANCE``. At most ``config.MAX_REWRITES`` rewrites
+Input is ``{question}`` (plus an optional first search ``query``); the output has
+exactly the four keys of :class:`govassist.rag.state.RagOutput`. Grading: the LLM
+answers yes/no per chunk in ollama mode; in dummy mode a chunk is relevant when its
+cosine distance is at most ``config.DUMMY_RELEVANCE_MAX_DISTANCE``. In both modes a
+chunk is graded against the *question*, never against a rewritten or broadened search
+query: a query that drifts towards generic governance wording must not make an
+off-topic chunk "relevant". At most ``config.max_rewrites()`` (default 2) rewrites
 happen, so the loop always terminates. When nothing is relevant the result is
 ``documents == []`` with ``no_relevant_sources == True``.
 
@@ -16,13 +19,15 @@ CLI: ``python -m govassist.rag.graph "<question>"``
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import re
 import sys
 
 from langgraph.graph import END, START, StateGraph
 
 from .. import config
-from ..ingest import IndexNotBuiltError, search
+from ..ingest import IndexNotBuiltError, embed, search
 from ..llm import get_llm
 from ..timing import timed
 from .state import RagInput, RagOutput, RagState
@@ -51,22 +56,101 @@ def _grade_prompt(question: str, doc: dict) -> str:
     return f"Question: {question}\nChunk ({meta['source']} - {meta['section']}): {doc['text']}"
 
 
+def _grade_batch_prompt(question: str, docs: list[dict]) -> str:
+    parts = [f"Question: {question}"]
+    for n, doc in enumerate(docs, 1):
+        meta = doc["metadata"]
+        parts.append(f"Chunk {n} ({meta['source']} - {meta['section']}): {doc['text']}")
+    # A small model copies the length of any example list, so the count is stated per prompt.
+    parts.append(f"Reply with a JSON list of exactly {len(docs)} verdicts, one per chunk 1-{len(docs)}.")
+    return "\n\n".join(parts)
+
+
+def _parse_verdicts(raw: str, n: int) -> list[bool] | None:
+    """``n`` yes/no verdicts from the model's JSON list, or None when it is not exactly that."""
+    match = re.search(r"\[.*?\]", raw, re.S)
+    if not match:
+        return None
+    try:
+        items = json.loads(match.group(0))
+    except ValueError:
+        return None
+    if not isinstance(items, list) or len(items) != n:
+        return None
+    verdicts = []
+    for item in items:
+        if isinstance(item, bool):
+            verdicts.append(item)
+        elif isinstance(item, str) and item.strip().lower() in ("yes", "no"):
+            verdicts.append(item.strip().lower() == "yes")
+        else:
+            return None
+    return verdicts
+
+
+def _llm_verdicts(llm, question: str, docs: list[dict]) -> tuple[list[bool], str]:
+    """LLM relevance verdicts for ``docs`` and how they were obtained (for the step log).
+
+    ``GRADE_MODE=batch`` (default) grades every chunk in one call; an answer that is not a
+    JSON list of exactly one yes/no per chunk falls back to one call per chunk.
+    """
+    if config.grade_mode() == "batch" and len(docs) > 1:
+        raw = llm.invoke("grade_batch", _grade_batch_prompt(question, docs))
+        verdicts = _parse_verdicts(raw, len(docs))
+        if verdicts is not None:
+            return verdicts, "1 batch call"
+        logger.warning("Batch grading answer unusable (%r): grading chunk by chunk", raw[:80])
+        how = "batch answer unusable, 1 call per chunk"
+    else:
+        how = "1 call per chunk"
+    verdicts = [llm.invoke("grade", _grade_prompt(question, d)).strip().lower().startswith("yes") for d in docs]
+    return verdicts, how
+
+
+def _gated_llm_verdicts(llm, state: RagState, docs: list[dict]) -> tuple[list[bool], str, bool]:
+    """LLM verdicts for the chunks within ``GRADE_MAX_DISTANCE`` of the question; the rest
+    are irrelevant without an LLM call (and when none is near, no call is made at all).
+    The third value is True when no chunk is near the question at all."""
+    cap = config.llm_grade_max_distance()
+    if cap is None:
+        return (*_llm_verdicts(llm, state["question"], docs), False)
+    near = [i for i, d in enumerate(_distances_to_question(state, docs)) if d <= cap]
+    far = len(docs) - len(near)
+    if not near:
+        return [False] * len(docs), f"all over the distance cap {cap:.2f}, no LLM call", True
+    near_verdicts, how = _llm_verdicts(llm, state["question"], [docs[i] for i in near])
+    verdicts = [False] * len(docs)
+    for i, verdict in zip(near, near_verdicts, strict=True):
+        verdicts[i] = verdict
+    return verdicts, f"{how}; {far} over the distance cap" if far else how, False
+
+
+def _distances_to_question(state: RagState, docs: list[dict]) -> list[float]:
+    """Cosine distance of each chunk to the question (not to the search query)."""
+    question = state["question"]
+    if (state.get("query") or question) == question:
+        return [doc["distance"] for doc in docs]  # Chroma already measured it against the question
+    q, *chunks = embed([question] + [doc["text"] for doc in docs])  # normalised vectors
+    return [1.0 - sum(a * b for a, b in zip(q, v, strict=True)) for v in chunks]
+
+
 def grade_documents(state: RagState) -> dict:
     llm = get_llm()
-    question = state["question"]
-    graded = []
-    for doc in state.get("documents", []):
-        if llm.mode == "dummy":
-            relevant = doc["distance"] <= config.DUMMY_RELEVANCE_MAX_DISTANCE
-        else:
-            relevant = llm.invoke("grade", _grade_prompt(question, doc)).strip().lower().startswith("yes")
-        if relevant:
-            graded.append(doc)
-    total = len(state.get("documents", []))
-    return {
-        "graded": graded,
-        "steps": [{"name": "grade_documents", "detail": f"{len(graded)}/{total} chunks relevant"}],
-    }
+    docs = state.get("documents", [])
+    nothing_near = False
+    if llm.mode == "dummy":
+        verdicts = [d <= config.DUMMY_RELEVANCE_MAX_DISTANCE for d in _distances_to_question(state, docs)]
+        how = "distance threshold"
+    elif docs:
+        verdicts, how, nothing_near = _gated_llm_verdicts(llm, state, docs)
+    else:
+        verdicts, how = [], "nothing to grade"
+    graded = [doc for doc, relevant in zip(docs, verdicts, strict=True) if relevant]
+    detail = f"{len(graded)}/{len(docs)} chunks relevant ({how})"
+    if nothing_near:
+        detail += "; nothing in the knowledge base is near the question: no rewrite"
+    return {"graded": graded, "nothing_near": nothing_near,
+            "steps": [{"name": "grade_documents", "detail": detail}]}
 
 
 def rewrite_query(state: RagState) -> dict:
@@ -75,14 +159,16 @@ def rewrite_query(state: RagState) -> dict:
     return {
         "query": new_query,
         "rewrites_used": used,
-        "steps": [{"name": "rewrite_query", "detail": f"rewrite {used}/{config.MAX_REWRITES}: {new_query!r}"}],
+        "steps": [{"name": "rewrite_query", "detail": f"rewrite {used}/{config.max_rewrites()}: {new_query!r}"}],
     }
 
 
 def route_after_grading(state: RagState) -> str:
-    if state.get("graded"):
+    # No chunk near the question: the topic is not in the knowledge base, and rewording the
+    # query does not change that (llama3.2:3b spent 16 rewrites on a Kubernetes question).
+    if state.get("graded") or state.get("nothing_near"):
         return "finish"
-    if state.get("rewrites_used", 0) < config.MAX_REWRITES:
+    if state.get("rewrites_used", 0) < config.max_rewrites():
         return "rewrite_query"
     return "finish"
 

@@ -2,13 +2,19 @@
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Required, TypedDict
 
 
-class RagInput(TypedDict):
-    """All a caller has to provide."""
+class RagInput(TypedDict, total=False):
+    """All a caller has to provide: ``question``. ``query`` is optional.
 
-    question: str
+    question  what the chunks must be relevant to: grading always uses it
+    query     the first search query, when it differs from the question (the main
+              workflow's broadened extra search); default: the question
+    """
+
+    question: Required[str]
+    query: str
 
 
 class RagOutput(TypedDict):
@@ -35,3 +41,4 @@ class RagState(TypedDict, total=False):
     rewrites_used: int
     steps: Annotated[list[dict[str, str]], operator.add]
     no_relevant_sources: bool
+    nothing_near: bool  # LLM mode: every chunk was over GRADE_MAX_DISTANCE (no rewrite then)

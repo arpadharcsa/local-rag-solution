@@ -10,6 +10,8 @@
 
 - Stack: Python 3.11+, LangGraph/LangChain, Chroma, sentence-transformers, Streamlit, PyYAML, pytest.
 - Layout: `govassist/{config,llm,ingest,timing,state,workflow}.py`, `govassist/rag/`, `govassist/compliance/`, `govassist/ui/`, `data/kb/`, `eval/`, `loadtest/`, `tests/`.
-- Test: `pytest -q` (always `LLM_PROVIDER=dummy`, no network). Lint/format: TODO (none specified).
+- Test: `pytest -q` (always `LLM_PROVIDER=dummy`, no network). Lint: `ruff check .`; types: `mypy`
+  (config in `pyproject.toml`, tools in `requirements-dev.txt`, both run in CI). `ruff format` is not
+  enforced: it would rewrite most files.
 - Run: `python -m govassist.ingest`, then `streamlit run govassist/ui/app.py`.
 - Branching: tasks use the execution plan's source and target branches; commits carry a `Task: EPIC-NNN#<n>` trailer.

@@ -26,12 +26,11 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from eval.run_eval import QUESTIONS_PATH, load_questions
-
 from loadtest import stats
 
 logger = logging.getLogger(__name__)
@@ -47,7 +46,9 @@ DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_SEED = 42
 SUGGESTIONS_START = "<!-- suggestions:start (hand-written; kept when the report is regenerated) -->"
 SUGGESTIONS_END = "<!-- suggestions:end -->"
-SUGGESTIONS_PLACEHOLDER = "_To be written by the developer after the run: 1-2 concrete optimization suggestions, as list items._"
+SUGGESTIONS_PLACEHOLDER = (
+    "_To be written by the developer after the run: 1-2 concrete optimization suggestions, as list items._"
+)
 
 RunFn = Callable[[str], dict[str, Any]]
 
@@ -113,6 +114,8 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
 
     latencies: list[float] = []
     timings: list[dict[str, float]] = []
+    counts: list[dict[str, int]] = []
+    subtasks: list[int] = []
     failures: list[dict[str, Any]] = []
     begin = time.perf_counter()
     pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="loadtest")
@@ -135,6 +138,8 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
             else:
                 latencies.append(latency)
                 timings.append(dict((state or {}).get("timings") or {}))
+                counts.append(dict((state or {}).get("call_counts") or {}))
+                subtasks.append(len((state or {}).get("subtasks") or []))
         duration = time.perf_counter() - begin
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -157,6 +162,9 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
         "stage_averages_s": averages,
         "stage_share_of_latency": {s: (v / mean if mean else 0.0) for s, v in averages.items()},
         "bottleneck": stats.bottleneck(averages),
+        "llm_by_kind": stats.llm_breakdown(timings, counts),
+        "subtasks_per_query": sum(subtasks) / len(subtasks) if subtasks else None,
+        "searches_per_query": (sum(c.get("retrieval", 0) for c in counts) / len(counts)) if counts else None,
     }
 
 
@@ -188,6 +196,9 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
         f"- Concurrency: {result['concurrency']} worker thread(s), in-process `workflow.run`",
         f"- Per-query timeout: {result['timeout_s']:g} s",
     ]
+    if result.get("warmup_s") is not None:
+        lines.append(f"- Warm-up: the embedding model and the index were loaded before timing started "
+                     f"({result['warmup_s']:.2f} s, not part of any query's latency)")
     if result["llm_mode"] == "dummy":
         lines.append("- Note: produced with the dummy LLM. Its latency is not representative of a real "
                      "local model, where the LLM calls dominate.")
@@ -203,6 +214,7 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
         f"| Throughput | {result['throughput_qps']:.2f} successful queries/s |",
         f"| p50 latency | {_seconds(lat['p50'])} |",
         f"| p95 latency | {_seconds(lat['p95'])} |",
+        f"| p99 latency | {_seconds(lat.get('p99'))} |",
         f"| Max latency | {_seconds(lat['max'])} |",
         f"| Mean latency | {_seconds(lat['mean'])} |",
         "",
@@ -231,6 +243,19 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
             "LLM calls sums every LLM call of the run, so the shares overlap.",
             "",
         ]
+    by_kind = result.get("llm_by_kind") or {}
+    if by_kind:
+        mean = result["latency_s"]["mean"] or 0.0
+        lines += ["## LLM calls by kind", "",
+                  "| Kind | Calls per query | Seconds per query | Seconds per call | Share of mean latency |",
+                  "|---|---|---|---|---|"]
+        lines += [f"| {kind} | {v['calls_per_query']:.1f} | {v['seconds_per_query']:.3f} s | "
+                  f"{v['seconds_per_call']:.3f} s | {(v['seconds_per_query'] / mean if mean else 0):.0%} |"
+                  for kind, v in by_kind.items()]
+        lines.append("")
+    if result.get("subtasks_per_query") is not None:
+        lines += [f"Sub-tasks per query: {result['subtasks_per_query']:.2f}; "
+                  f"searches per query: {result['searches_per_query']:.2f}.", ""]
     neck = result["bottleneck"]
     if neck:
         lines.append(f"Main bottleneck: **{stats.STAGE_LABELS[neck]}** ({averages[neck]:.3f} s per query, "
@@ -254,6 +279,12 @@ def _llm_mode() -> str:
     return get_llm().mode
 
 
+def _warm_up() -> float:
+    from govassist.ingest import warm_up
+
+    return warm_up()
+
+
 def _workflow_run(question: str) -> dict[str, Any]:
     from govassist import workflow
 
@@ -270,11 +301,17 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
     print(f"Load test: {args.queries} queries, concurrency {args.concurrency}, "
           f"timeout {args.timeout:g} s, LLM mode {mode}", flush=True)
 
+    warmup = None
+    if run_fn is None:  # the real workflow: pay the one-off cold start before timing
+        warmup = _warm_up()
+        print(f"Warm-up: embedding model and index loaded in {warmup:.2f} s (not timed)", flush=True)
+
     result = run_load_test(queries, run_fn or _workflow_run, args.concurrency, args.timeout)
     result.update(
+        warmup_s=warmup,
         llm_mode=mode,
         seed=args.seed,
-        generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        generated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
     )
     write_report(result, args.out, args.json)
 

@@ -1,11 +1,14 @@
 """USR-001-01: ingestion, cleaning, chunking, retrieval."""
 import logging
 import shutil
+import subprocess
+import sys
+import threading
 
 import pytest
 
 from govassist import config, ingest
-from tests.conftest import FIXTURES
+from tests.conftest import FIXTURES, ROOT
 
 
 # ---- cleaning / chunking (pure functions) ------------------------------------------
@@ -43,7 +46,7 @@ def test_consecutive_chunks_of_a_section_overlap():
     para = " ".join(f"w{i}" for i in range(400))
     chunks = ingest.chunk_text(para, 600, 80)
     assert len(chunks) >= 3
-    for a, b in zip(chunks, chunks[1:]):
+    for a, b in zip(chunks, chunks[1:], strict=False):
         tail = a[-40:]
         assert tail.split()[-1] in b.split()[:20]
 
@@ -132,3 +135,185 @@ def test_metadata_title_and_doc_type_from_front_matter_and_folder(tmp_path):
     assert {m["doc_type"] for m in a} == {"policy"} and {m["title"] for m in a} == {"Alpha Policy"}
     assert {m["doc_type"] for m in b} == {"adr"} and {m["title"] for m in b} == {"Beta Decision"}
     assert "Storage rules" in {m["section"] for m in a}
+
+
+# ---- cold-start race (load-test finding): concurrent first queries ------------------
+# The race is in Chroma's process-wide first initialisation, which this pytest process
+# has already done (sample_index), so the check runs in a fresh interpreter: the same
+# cold start the load test and a just-started Streamlit server have.
+_RACE_SCRIPT = """
+import sys, threading
+from govassist import ingest
+n, errors = 8, []
+barrier = threading.Barrier(n)
+def work():
+    barrier.wait()
+    try:
+        if not ingest.search("Which region may we host customer data in?", chroma_dir=sys.argv[1]):
+            errors.append("no results")
+    except Exception as exc:
+        errors.append(f"{type(exc).__name__}: {exc}")
+threads = [threading.Thread(target=work) for _ in range(n)]
+for t in threads: t.start()
+for t in threads: t.join()
+print("ERRORS", len(errors), errors[:3])
+"""
+
+
+def test_concurrent_first_searches_in_a_cold_process_all_succeed(sample_index):
+    # Several rounds, because a race does not show on every attempt (it did 3 of 3 before the fix).
+    for _ in range(3):
+        proc = subprocess.run(
+            [sys.executable, "-c", _RACE_SCRIPT, str(sample_index["path"])],
+            cwd=ROOT, capture_output=True, text=True, timeout=300,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "ERRORS 0 []" in proc.stdout, proc.stdout
+
+
+def test_concurrent_get_client_calls_share_one_client(tmp_path):
+    barrier = threading.Barrier(8)
+    clients = []
+
+    def work() -> None:
+        barrier.wait()
+        clients.append(ingest.get_client(tmp_path / "shared"))
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert len(clients) == 8 and len({id(c) for c in clients}) == 1
+
+
+def test_warm_up_opens_the_index_and_reports_its_duration(sample_index, tmp_path):
+    cold = tmp_path / "cold"
+    shutil.copytree(sample_index["path"], cold)
+    seconds = ingest.warm_up(cold)
+    assert seconds >= 0
+    assert str(cold) in ingest._CLIENTS  # the client is open before the first real query
+
+
+def test_warm_up_without_an_index_only_loads_the_model(tmp_path):
+    assert ingest.warm_up(tmp_path / "nothing") >= 0  # no IndexNotBuiltError
+    assert ingest._EMBEDDER is not None
+
+
+
+# ---- incremental ingestion: only new, changed and removed files ----------------------
+def _kb(tmp_path):
+    kb = tmp_path / "kb" / "policies"
+    kb.mkdir(parents=True)
+    for name in ("valid_a.md", "valid_b.md", "valid_c.md"):
+        shutil.copy(FIXTURES / name, kb / name)
+    return tmp_path / "kb", kb
+
+
+def _count_embeds(monkeypatch):
+    embedded = []
+    real = ingest.embed
+    monkeypatch.setattr(ingest, "embed", lambda texts: embedded.extend(texts) or real(texts))
+    return embedded
+
+
+def _sources(chroma):
+    coll = ingest.get_client(chroma).get_collection(config.COLLECTION_NAME)
+    return sorted({m["source"] for m in coll.get()["metadatas"]})
+
+
+def test_a_rerun_with_nothing_changed_embeds_nothing(tmp_path, monkeypatch):
+    kb_root, _ = _kb(tmp_path)
+    first = ingest.ingest(kb_root, tmp_path / "c")
+    assert first["rebuilt"] and first["added"] == 3
+    embedded = _count_embeds(monkeypatch)
+    again = ingest.ingest(kb_root, tmp_path / "c")
+    assert embedded == []
+    assert (again["unchanged"], again["added"], again["updated"], again["removed"]) == (3, 0, 0, 0)
+    assert again["chunks"] == first["chunks"] and again["documents"] == 3 and again["per_type"] == {"policy": 3}
+
+
+def test_changed_added_and_removed_files_are_the_only_work(tmp_path, monkeypatch):
+    kb_root, kb = _kb(tmp_path)
+    ingest.ingest(kb_root, tmp_path / "c")
+    (kb / "valid_a.md").write_text("# Alpha Policy\n\nRewritten: data stays in eu-central.\n", encoding="utf-8")
+    (kb / "valid_c.md").unlink()
+    (kb / "new.md").write_text("# New Policy\n\nA brand new rule about backups.\n", encoding="utf-8")
+    embedded = _count_embeds(monkeypatch)
+
+    summary = ingest.ingest(kb_root, tmp_path / "c")
+
+    assert (summary["updated"], summary["added"], summary["removed"], summary["unchanged"]) == (1, 1, 1, 1)
+    assert all("Rewritten" in t or "brand new" in t for t in embedded)  # valid_b was not re-embedded
+    assert _sources(tmp_path / "c") == ["new.md", "valid_a.md", "valid_b.md"]
+    hits = ingest.search("Which region does the alpha policy require?", k=1, chroma_dir=tmp_path / "c")
+    assert "Rewritten" in hits[0]["text"]  # the old version's chunks are gone
+
+
+def test_a_file_that_becomes_empty_is_removed_from_the_index(tmp_path):
+    kb_root, kb = _kb(tmp_path)
+    ingest.ingest(kb_root, tmp_path / "c")
+    (kb / "valid_b.md").write_text("", encoding="utf-8")
+    summary = ingest.ingest(kb_root, tmp_path / "c")
+    assert summary["skipped"] == 1 and summary["removed"] == 1
+    assert "valid_b.md" not in _sources(tmp_path / "c")
+
+
+def test_a_different_chunking_setup_rebuilds_the_index(tmp_path, monkeypatch):
+    kb_root, _ = _kb(tmp_path)
+    ingest.ingest(kb_root, tmp_path / "c")
+    monkeypatch.setattr(config, "CHUNK_MAX_CHARS", 400)
+    summary = ingest.ingest(kb_root, tmp_path / "c")
+    assert summary["rebuilt"] and summary["added"] == 3 and summary["unchanged"] == 0
+
+
+def test_full_flag_rebuilds_even_when_nothing_changed(tmp_path, capsys):
+    kb_root, _ = _kb(tmp_path)
+    args = ["--kb-dir", str(kb_root), "--chroma-dir", str(tmp_path / "c")]
+    ingest.main(args)
+    ingest.main(args)
+    assert "updated: 0 added, 0 changed, 0 removed, 3 unchanged" in capsys.readouterr().out
+    ingest.main(args + ["--full"])
+    assert "rebuilt: 3 added" in capsys.readouterr().out
+
+
+def test_chunks_carry_path_and_file_hash(tmp_path):
+    kb_root, kb = _kb(tmp_path)
+    ingest.ingest(kb_root, tmp_path / "c")
+    metas = ingest.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
+    a = [m for m in metas if m["source"] == "valid_a.md"]
+    assert {m["path"] for m in a} == {"policies/valid_a.md"}
+    assert {m["file_hash"] for m in a} == {ingest.file_hash(kb / "valid_a.md")}
+
+
+# ---- loaders: Markdown, plain text, PDF ----------------------------------------------
+def test_plain_text_and_pdf_files_are_ingested(tmp_path):
+    from tests.pdf_fixture import minimal_pdf
+
+    kb = tmp_path / "kb" / "policies"
+    kb.mkdir(parents=True)
+    (kb / "notes.txt").write_text("Laptops are encrypted with full-disk encryption.\n", encoding="utf-8")
+    (kb / "backup.pdf").write_bytes(minimal_pdf(
+        ["Backups are kept for 35 days.", "Restores are tested every quarter."], title="Backup Policy"))
+    (kb / "ignored.docx").write_bytes(b"no loader for this")
+
+    summary = ingest.ingest(tmp_path / "kb", tmp_path / "c")
+
+    assert summary["documents"] == 2 and summary["skipped"] == 0
+    hits = ingest.search("How often are restores tested?", k=1, chroma_dir=tmp_path / "c")
+    meta = hits[0]["metadata"]
+    assert (meta["source"], meta["title"], meta["section"]) == ("backup.pdf", "Backup Policy", "Page 2")
+    assert "every quarter" in hits[0]["text"]
+    txt = ingest.search("laptop encryption", k=1, chroma_dir=tmp_path / "c")[0]["metadata"]
+    assert txt["source"] == "notes.txt" and txt["doc_type"] == "policy"
+
+
+def test_a_corrupt_pdf_is_skipped_with_a_warning(tmp_path, caplog):
+    kb = tmp_path / "kb" / "policies"
+    kb.mkdir(parents=True)
+    shutil.copy(FIXTURES / "valid_a.md", kb / "valid_a.md")
+    (kb / "broken.pdf").write_bytes(b"%PDF-1.4 this is not really a pdf")
+    with caplog.at_level(logging.WARNING, logger="govassist.ingest"):
+        summary = ingest.ingest(tmp_path / "kb", tmp_path / "c")
+    assert summary["documents"] == 1 and summary["skipped"] == 1
+    assert any("broken.pdf" in r.message for r in caplog.records)

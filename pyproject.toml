@@ -1,0 +1,32 @@
+# Tool configuration only: the app is run from the source tree (see README › Run).
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".chroma"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+ignore = [
+    "E731",   # small lambdas as test fakes read better than nested defs
+    "SIM105", # try/except/pass is clearer than contextlib.suppress in these few places
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+"govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
+"tests/test_theme.py" = ["E501"]     # embedded design-token JSON
+
+[tool.ruff.lint.isort]
+known-first-party = ["govassist", "eval", "loadtest", "tests"]
+
+[tool.mypy]
+files = ["govassist", "eval", "loadtest"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

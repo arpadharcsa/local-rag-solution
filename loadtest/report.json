@@ -2,48 +2,58 @@
   "queries": 50,
   "concurrency": 2,
   "timeout_s": 120.0,
-  "total_duration_s": 5.053990500047803,
-  "successes": 48,
-  "errors": 2,
-  "throughput_qps": 9.497445632227839,
+  "total_duration_s": 1.0881955840159208,
+  "successes": 50,
+  "errors": 0,
+  "throughput_qps": 45.947622591407686,
   "latency_s": {
-    "p50": 0.013174833031371236,
-    "p95": 0.037262125057168305,
-    "max": 4.0620957089122385,
-    "mean": 0.18564946958455644
+    "p50": 0.015862875035963953,
+    "p95": 0.13414970797020942,
+    "p99": 0.29726520902477205,
+    "max": 0.29726520902477205,
+    "mean": 0.04300588087411597
   },
-  "error_types": {
-    "KeyError": 1,
-    "AttributeError": 1
-  },
-  "failures": [
-    {
-      "index": 0,
-      "question": "Which policies apply to external AI model providers, in the vendor rules and in AI governance?",
-      "error_type": "KeyError",
-      "message": "'./.chroma'"
-    },
-    {
-      "index": 1,
-      "question": "Which region may we host customer data in?",
-      "error_type": "AttributeError",
-      "message": "'RustBindingsAPI' object has no attribute 'bindings'"
-    }
-  ],
+  "error_types": {},
+  "failures": [],
   "stage_averages_s": {
-    "decomposition": 2.4180602243480582e-05,
-    "retrieval": 0.18382457122788765,
-    "llm_calls": 3.498958540149033e-05,
-    "synthesis": 3.03412113377514e-05
+    "decomposition": 2.2817468270659446e-05,
+    "retrieval": 0.032197148182895034,
+    "llm_calls": 3.373509040102362e-05,
+    "synthesis": 3.3464981243014336e-05
   },
   "stage_share_of_latency": {
-    "decomposition": 0.0001302487009394186,
-    "retrieval": 0.9901701935332617,
-    "llm_calls": 0.00018847123818769584,
-    "synthesis": 0.00016343279302466363
+    "decomposition": 0.0005305662343587209,
+    "retrieval": 0.7486684966909628,
+    "llm_calls": 0.0007844297039228378,
+    "synthesis": 0.0007781489545806738
   },
   "bottleneck": "retrieval",
+  "llm_by_kind": {
+    "extract_params": {
+      "calls_per_query": 1.0,
+      "seconds_per_query": 1.7484179697930812e-05,
+      "seconds_per_call": 1.7484179697930812e-05
+    },
+    "decompose": {
+      "calls_per_query": 1.0,
+      "seconds_per_query": 1.0306618642061948e-05,
+      "seconds_per_call": 1.0306618642061948e-05
+    },
+    "answer": {
+      "calls_per_query": 0.9,
+      "seconds_per_query": 5.146707408130169e-06,
+      "seconds_per_call": 5.718563786811299e-06
+    },
+    "rewrite": {
+      "calls_per_query": 0.4,
+      "seconds_per_query": 7.975846529006958e-07,
+      "seconds_per_call": 1.9939616322517395e-06
+    }
+  },
+  "subtasks_per_query": 1.32,
+  "searches_per_query": 2.78,
+  "warmup_s": 3.268811041954905,
   "llm_mode": "dummy",
   "seed": 42,
-  "generated_at": "2026-12-10 12:26 UTC"
+  "generated_at": "2026-12-10 18:05 UTC"
 }

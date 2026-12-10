@@ -17,7 +17,7 @@ import sys
 import time
 from html import escape
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 # ``streamlit run`` puts only this folder on sys.path; the package lives two levels up.
 _ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,8 @@ if str(_ROOT) not in sys.path:
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from govassist import config, llm, workflow  # noqa: E402
+from govassist import config, ingest, llm, workflow  # noqa: E402
+from govassist.state import WorkflowState  # noqa: E402
 from govassist.ui.components import callout, source_chip, verdict_badge  # noqa: E402
 from govassist.ui.theme import (  # noqa: E402
     BORDER,
@@ -72,21 +73,28 @@ _STEP_LABELS = {
     "research_subtask": "Research sub-task",
     "check_completeness": "Completeness check",
     "run_compliance_check": "Compliance check",
+    "collect_rule_evidence": "Collect rule evidence",
     "synthesize_answer": "Synthesize answer",
+    "verify_answer": "Verify answer",
 }
 # the node a run moves to after each node (check_completeness routes; see _next_node)
 _NEXT_NODE = {
     "decompose": "extract_compliance_params",
     "extract_compliance_params": "research_subtask",
     "research_subtask": "check_completeness",
-    "run_compliance_check": "synthesize_answer",
-    "synthesize_answer": "synthesize_answer",
+    "run_compliance_check": "collect_rule_evidence",
+    "collect_rule_evidence": "synthesize_answer",
+    "synthesize_answer": "verify_answer",
+    "verify_answer": "verify_answer",
 }
 
 
 # ---------------------------------------------------------------------- step timeline
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+_RAG_STEP_LABELS = {"retrieve": "Retrieve", "grade_documents": "Grade", "rewrite_query": "Rewrite query"}
 
 
 def _step_rows(node: str, update: dict[str, Any]) -> list[dict[str, Any]]:
@@ -103,9 +111,8 @@ def _step_rows(node: str, update: dict[str, Any]) -> list[dict[str, Any]]:
             nested = [f"({chr(ord('a') + i)}) {s}" for i, s in enumerate(subtasks)]
         elif node == "extract_compliance_params" and status == "skipped":
             label, detail = "Compliance check skipped", "parameters not determinable"
-        elif node == "research_subtask" and "current" in update:
-            i = update["current"]
-            result = update["results"][i]
+        elif node == "research_subtask" and update.get("results"):
+            i, result = next(iter(update["results"].items()))  # a branch reports its own sub-task
             label = f"Research sub-task {i + 1}"
             if result["no_relevant_sources"]:
                 status = "failed"
@@ -115,9 +122,13 @@ def _step_rows(node: str, update: dict[str, Any]) -> list[dict[str, Any]]:
             detail = f"{found}, {_plural(result['rewrites_used'], 'rewrite')}"
             if update["attempts"][i] > 1:
                 detail += " (extra search)"
-            nested = [result["subtask"]]
+            nested = [result["subtask"]] + [
+                f"↳ {_RAG_STEP_LABELS.get(s['name'], s['name'])}: {s['detail']}" for s in result.get("rag_steps") or []
+            ]
         elif node == "check_completeness" and status == "retry":
             label = "Searching again"
+        elif node == "verify_answer" and status == "retry":
+            label = "Answer not supported: rewriting"
         rows.append(
             {
                 "label": label,
@@ -147,6 +158,8 @@ def _merge(acc: dict[str, Any], update: dict[str, Any]) -> None:
     for key, value in update.items():
         if key == "steps":
             acc.setdefault("steps", []).extend(value)
+        elif key in ("results", "attempts"):  # parallel branches each add their own entry
+            acc[key] = {**(acc.get(key) or {}), **value}
         else:
             acc[key] = value
 
@@ -157,9 +170,10 @@ def _next_node(last: str | None, acc: dict[str, Any]) -> str:
         return "decompose"
     if last == "check_completeness":
         try:
-            return workflow.route_after_check(acc)
+            route = workflow.route_after_check(cast(WorkflowState, acc))
         except Exception:  # noqa: BLE001 - best effort label only
             return "research_subtask"
+        return route if isinstance(route, str) else "research_subtask"  # a list of Sends
     return _NEXT_NODE.get(last, last)
 
 
@@ -193,7 +207,10 @@ def _run_question(question: str, status) -> dict[str, Any]:
     return turn
 
 
-def _status_label(turn: dict[str, Any]) -> tuple[str, str]:
+StatusState = Literal["running", "complete", "error"]
+
+
+def _status_label(turn: dict[str, Any]) -> tuple[str, StatusState]:
     error = turn.get("error") or {}
     if error.get("kind") == "exception":
         return f"Stopped at: {error['stopped_at']}", "error"
@@ -387,6 +404,15 @@ def _dummy_banner(client: Any) -> None:
 
 
 # ------------------------------------------------------------------------------- page
+@st.cache_resource(show_spinner="Loading the embedding model and the knowledge-base index…")
+def _warm_up() -> None:
+    """Once per server process: pay the cold start before the first question, not during it."""
+    try:
+        logger.info("Warm-up done in %.2f s", ingest.warm_up())
+    except Exception as exc:  # noqa: BLE001 - a failed warm-up only means a slower first query
+        logger.warning("Warm-up failed (%s): the first question will load the model instead", exc)
+
+
 def main() -> None:
     st.set_page_config(page_title="GovAssist", page_icon="🛡", layout="wide")
     inject_css()
@@ -395,6 +421,7 @@ def main() -> None:
     st.session_state.setdefault("banner_dismissed", False)
 
     client = llm.get_llm()
+    _warm_up()
     pending = st.session_state.pending
     messages = st.session_state.messages
 

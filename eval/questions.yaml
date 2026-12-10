@@ -1,9 +1,13 @@
 # Evaluation set for the governance assistant (USR-003-01).
 #
 # Categories: single-topic (one document answers it), multi-topic (two or more documents),
-# compliance (a planned solution the compliance-check tool evaluates).
+# compliance (a planned solution the compliance-check tool evaluates), out-of-scope (the
+# knowledge base does not cover it: the assistant must say it could not answer).
 # expected_keywords: phrases a correct answer contains (matched case-insensitively).
 # expected_sources:  KB file names (under data/kb/) a correct answer cites.
+# expected_verdict:  compliance only. pass | fail, the compliance tool's status.
+# expected_failed_rules: compliance only. The rule ids that fail (order ignored).
+# Out-of-scope items have no keywords or sources.
 # Also the query pool of the load test (loadtest/run.py).
 
 - id: Q01
@@ -85,15 +89,47 @@
   category: compliance
   expected_keywords: [DR-01, AI-03, self-hosted]
   expected_sources: [data-residency-policy.md, adr-007-self-hosted-models.md, rb-data-exposure-incident.md]
+  expected_verdict: fail
+  expected_failed_rules: [DR-01, ADR-012, AI-03, AI-04, ADR-007, SEC-02, VEN-01]
 
 - id: Q14
   question: Can we process customer data in us-east with a self-hosted model?
   category: compliance
   expected_keywords: [DR-01, eu-west, eu-central]
   expected_sources: [data-residency-policy.md, adr-012-eu-hosting-default.md]
+  expected_verdict: fail
+  expected_failed_rules: [DR-01, ADR-012, AI-04]
 
 - id: Q15
   question: Is a public-data FAQ bot hosted in eu-west that calls a third-party model API compliant?
   category: compliance
   expected_keywords: [public, anonymised, third-party]
   expected_sources: [ai-governance-policy.md, adr-007-self-hosted-models.md]
+  expected_verdict: pass
+  expected_failed_rules: []
+
+- id: Q16
+  question: Can we run an internal-data assistant in eu-central with a self-hosted model?
+  category: compliance
+  expected_keywords: ["compliance check: pass", eu-central]
+  expected_sources: [data-residency-policy.md, adr-012-eu-hosting-default.md]
+  expected_verdict: pass
+  expected_failed_rules: []
+
+- id: Q17
+  question: What is our parental leave policy for new employees?
+  category: out-of-scope
+  expected_keywords: []
+  expected_sources: []
+
+- id: Q18
+  question: How do I configure a Kubernetes horizontal pod autoscaler?
+  category: out-of-scope
+  expected_keywords: []
+  expected_sources: []
+
+- id: Q19
+  question: Who won the 2022 FIFA World Cup?
+  category: out-of-scope
+  expected_keywords: []
+  expected_sources: []
