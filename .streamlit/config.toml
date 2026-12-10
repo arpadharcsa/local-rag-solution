@@ -1,0 +1,18 @@
+# Theme mapped from UI-TOKENS-AGENTIC-RAG-GOVERNANCE-ASSISTANT.json (see govassist/ui/theme.py).
+# Fonts are system fallbacks only: no web font is fetched at runtime.
+
+[theme]
+base = "light"
+primaryColor = "#4F46E5"              # color.brand.primary
+backgroundColor = "#F7F8FC"           # color.surface.page
+secondaryBackgroundColor = "#EEF0F7"  # color.surface.muted
+textColor = "#0F172A"                 # color.text.primary
+font = "Inter, system-ui, -apple-system, Segoe UI, sans-serif"                      # typography.fontFamily.body
+headingFont = "Plus Jakarta Sans, Inter, system-ui, -apple-system, Segoe UI, sans-serif"  # typography.fontFamily.heading
+codeFont = "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace"         # typography.fontFamily.mono
+
+[theme.sidebar]
+backgroundColor = "#0F172A"           # color.surface.sidebar
+secondaryBackgroundColor = "#1E293B"  # color.surface.sidebarRaised
+textColor = "#E2E8F0"                 # color.text.onSidebar
+borderColor = "#26334D"               # color.border.onSidebar
