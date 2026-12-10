@@ -33,7 +33,7 @@ TOP_K = 4
 MAX_REWRITES = 2
 # Dummy-mode grader: a chunk is relevant when its cosine distance to the query is
 # at most this value. Tuned on the sample KB with all-MiniLM-L6-v2 (see tests).
-DUMMY_RELEVANCE_MAX_DISTANCE = 0.62
+DUMMY_RELEVANCE_MAX_DISTANCE = 0.60
 
 # --- LLM --------------------------------------------------------------------
 DEFAULT_LLM_MODEL = "llama3.2:3b"

@@ -40,6 +40,14 @@ Python 3.11+, LangGraph/LangChain, `langchain-ollama`, Chroma, `sentence-transfo
 
 LLM mode is chosen with `LLM_PROVIDER=ollama|dummy` (see the LLM section once the README is completed by EPIC-003).
 
+## RAG subgraph contract
+
+`govassist.rag.graph.rag_graph` is a standalone compiled LangGraph (`retrieve` -> `grade_documents` -> `rewrite_query` loop, max 2 rewrites, top-k 4).
+
+- **Input:** `{"question": str}` only.
+- **Output:** `documents` (relevant chunks: `text`, `metadata{source, doc_type, title, section}`, `distance`), `rewrites_used` (0-2), `steps` (`[{name, detail}]`), `no_relevant_sources` (bool; when true `documents` is empty).
+- Try it: `python -m govassist.rag.graph "Which region may we host customer data in?"` (build the index first with `python -m govassist.ingest`; set `LLM_PROVIDER=dummy` to skip Ollama).
+
 ## Specification
 
 Stories, designs and plans live in the software factory project `pwc` and are read through the `software-factory` MCP server (see `INTEGRATION.md`).
