@@ -1,0 +1,56 @@
+# Demo stack on one host (optional: `docker build` + `docker run` is enough).
+#   Dummy LLM only (no model, instant start):  LLM_PROVIDER=dummy docker compose up -d --build
+#   Real local LLM in a container:             docker compose --profile llm up -d --build
+#   Ollama already running on this machine:    OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
+# If Ollama cannot be reached the app falls back to the dummy LLM and shows a warning.
+# No secrets in this file.
+
+services:
+  app:
+    image: ${APP_IMAGE:-govassist:local}
+    build: .
+    ports:
+      - "8501:8501"                # the app has no auth: keep it on localhost or behind a firewall
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}   # ollama | dummy
+      LLM_MODEL: ${LLM_MODEL:-llama3.2:3b}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach an Ollama on the Docker host (Linux too)
+    volumes:
+      - chroma_data:/app/.chroma   # start.sh builds the index here on first start if empty
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  ollama:
+    image: ollama/ollama:latest    # pin a digest before any long-lived use
+    profiles: ["llm"]
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  # One-shot: pulls the model into the ollama volume, then exits.
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${LLM_MODEL:-llama3.2:3b}"]
+    restart: "no"
+
+volumes:
+  chroma_data:
+  ollama_data:
