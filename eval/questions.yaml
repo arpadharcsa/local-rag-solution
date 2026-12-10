@@ -1,0 +1,99 @@
+# Evaluation set for the governance assistant (USR-003-01).
+#
+# Categories: single-topic (one document answers it), multi-topic (two or more documents),
+# compliance (a planned solution the compliance-check tool evaluates).
+# expected_keywords: phrases a correct answer contains (matched case-insensitively).
+# expected_sources:  KB file names (under data/kb/) a correct answer cites.
+# Also the query pool of the load test (loadtest/run.py).
+
+- id: Q01
+  question: Which region may we host customer data in?
+  category: single-topic
+  expected_keywords: [eu-west, eu-central, customer pii]
+  expected_sources: [data-residency-policy.md]
+
+- id: Q02
+  question: How often do database credentials and API keys rotate?
+  category: single-topic
+  expected_keywords: [30 days, 90 days, secrets manager]
+  expected_sources: [adr-009-secrets-management.md]
+
+- id: Q03
+  question: How long do we keep LLM prompt and completion logs?
+  category: single-topic
+  expected_keywords: [30 days, prompt]
+  expected_sources: [data-retention-policy.md]
+
+- id: Q04
+  question: What do we do when the primary database is unreachable?
+  category: single-topic
+  expected_keywords: [replica, promote, connection]
+  expected_sources: [rb-database-failover.md]
+
+- id: Q05
+  question: How are public REST APIs versioned?
+  category: single-topic
+  expected_keywords: [url path, major version, twelve months]
+  expected_sources: [adr-003-api-versioning.md]
+
+- id: Q06
+  question: What is the default hosting region for new workloads?
+  category: single-topic
+  expected_keywords: [eu-west, eu-central]
+  expected_sources: [adr-012-eu-hosting-default.md]
+
+- id: Q07
+  question: Which ADRs and policies govern how LLM prompts and completions are logged?
+  category: multi-topic
+  expected_keywords: [llm gateway, 30 days, eu region]
+  expected_sources: [adr-015-llm-gateway-and-logging.md, ai-governance-policy.md]
+
+- id: Q08
+  question: Which policies set the deadlines for a customer data exposure, and which runbook steps do we follow?
+  category: multi-topic
+  expected_keywords: [sev1, one hour, 72 hours]
+  expected_sources: [incident-response-policy.md, rb-data-exposure-incident.md]
+
+- id: Q09
+  question: Which runbook handles a leaked secret, and which ADR defines how secrets are managed?
+  category: multi-topic
+  expected_keywords: [compromised, secrets manager, revoke]
+  expected_sources: [rb-secret-rotation.md, adr-009-secrets-management.md]
+
+- id: Q10
+  question: Which policies apply to external AI model providers, in the vendor rules and in AI governance?
+  category: multi-topic
+  expected_keywords: [third-party processor, customer data, ai inventory]
+  expected_sources: [third-party-vendor-policy.md, ai-governance-policy.md]
+
+- id: Q11
+  question: Which runbooks cover a model server outage and the roll back of a bad model release?
+  category: multi-topic
+  expected_keywords: [fallback model, gateway, last good release]
+  expected_sources: [rb-llm-provider-outage.md, rb-model-rollback.md]
+
+- id: Q12
+  question: Which ADR defines our logs, metrics and traces, and which policy limits production access?
+  category: multi-topic
+  expected_keywords: [structured json, prometheus, time-boxed]
+  expected_sources: [adr-005-observability-stack.md, access-control-policy.md]
+
+- id: Q13
+  question: >-
+    We plan to host a customer-data chatbot in a non-EU region using a third-party model:
+    which ADRs, security policies and incident runbooks apply?
+  category: compliance
+  expected_keywords: [DR-01, AI-03, self-hosted]
+  expected_sources: [data-residency-policy.md, adr-007-self-hosted-models.md, rb-data-exposure-incident.md]
+
+- id: Q14
+  question: Can we process customer data in us-east with a self-hosted model?
+  category: compliance
+  expected_keywords: [DR-01, eu-west, eu-central]
+  expected_sources: [data-residency-policy.md, adr-012-eu-hosting-default.md]
+
+- id: Q15
+  question: Is a public-data FAQ bot hosted in eu-west that calls a third-party model API compliant?
+  category: compliance
+  expected_keywords: [public, anonymised, third-party]
+  expected_sources: [ai-governance-policy.md, adr-007-self-hosted-models.md]
