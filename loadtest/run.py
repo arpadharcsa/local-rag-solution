@@ -5,7 +5,7 @@ Usage (build the index first with ``python -m govassist.ingest``)::
     python -m loadtest.run --queries 100 --concurrency 2 [--timeout 120] [--seed 42]
 
 Sends ``--queries`` (50-200) questions, sampled with replacement from the evaluation set
-(``eval/questions.yaml``), to ``govassist.workflow.run`` in-process from ``--concurrency``
+(``eval/questions.yaml``), to ``govassist.api.workflow.run`` in-process from ``--concurrency``
 (1-4) worker threads. A query that raises, or runs longer than ``--timeout`` seconds, is
 counted as an error under its exception type (``TimeoutError`` for the timeout); latency
 statistics use the successful queries only. The per-stage averages come from each run's
@@ -274,19 +274,19 @@ def write_report(result: dict[str, Any], md_path: Path, json_path: Path) -> None
 
 
 def _llm_mode() -> str:
-    from govassist.llm import get_llm
+    from govassist.api.llm import get_llm
 
     return get_llm().mode
 
 
 def _warm_up() -> float:
-    from govassist.ingest import warm_up
+    from govassist.core.store import warm_up
 
     return warm_up()
 
 
 def _workflow_run(question: str) -> dict[str, Any]:
-    from govassist import workflow
+    from govassist.api import workflow
 
     return workflow.run(question)
 

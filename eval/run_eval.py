@@ -6,7 +6,7 @@ Usage (build the index first with ``python -m govassist.ingest``)::
     python -m eval.run_eval --judge          # also asks the LLM whether each answer is faithful
     python -m eval.run_eval --no-retrieval   # skip the retrieval-only (one node) evaluation
 
-Each question runs through ``govassist.workflow.run`` on its own. A question whose run
+Each question runs through ``govassist.api.workflow.run`` on its own. A question whose run
 raises, or that returns an empty answer, scores 0 with the error recorded, and the
 remaining questions are still evaluated. Scores and metrics are deterministic (see
 :mod:`eval.scoring`); the optional ``--judge`` column never changes them.
@@ -92,7 +92,7 @@ def load_questions(path: Path = QUESTIONS_PATH) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- answer level
 def _judge_prompt(question: str, answer: str, state: dict[str, Any]) -> str:
     """The workflow's own judge prompt over every chunk the run retrieved."""
-    from govassist.workflow import judge_prompt
+    from govassist.api.workflow import judge_prompt
 
     results = state.get("results") or {}
     docs = [d for i in sorted(results) for d in results[i].get("documents", [])]
@@ -101,7 +101,7 @@ def _judge_prompt(question: str, answer: str, state: dict[str, Any]) -> str:
 
 def _judge(question: str, answer: str, state: dict[str, Any]) -> str:
     """Optional LLM-as-judge: "yes" when the LLM finds the answer faithful to its sources."""
-    from govassist.llm import get_llm
+    from govassist.api.llm import get_llm
 
     verdict = get_llm().invoke("judge", _judge_prompt(question, answer, state))
     return "yes" if verdict.strip().lower().startswith("yes") else "no"
@@ -366,32 +366,32 @@ def write_results(rows: list[dict[str, Any]], md_path: Path, csv_path: Path, mod
 
 # ----------------------------------------------------------------------- CLI
 def _llm_mode() -> str:
-    from govassist.llm import get_llm
+    from govassist.api.llm import get_llm
 
     return get_llm().mode
 
 
 def _warm_up() -> None:
-    from govassist.ingest import warm_up
+    from govassist.core.store import warm_up
 
     warm_up()
 
 
 def _workflow_run(question: str) -> dict[str, Any]:
-    from govassist import workflow
+    from govassist.api import workflow
 
     return workflow.run(question)
 
 
 def _search(question: str) -> list[dict[str, Any]]:
-    from govassist import config
-    from govassist.ingest import search
+    from govassist.core import config
+    from govassist.core.store import search
 
     return search(question, k=config.TOP_K)
 
 
 def _rag(question: str) -> dict[str, Any]:
-    from govassist.rag.graph import rag_graph
+    from govassist.api.rag.graph import rag_graph
 
     return rag_graph.invoke({"question": question})
 

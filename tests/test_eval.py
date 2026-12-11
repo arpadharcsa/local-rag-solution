@@ -58,8 +58,8 @@ def test_question_file_is_well_formed():
 
 def test_expected_verdicts_are_what_the_compliance_tool_returns():
     """The expected verdicts are not hand-guessed: the deterministic tool agrees with them."""
-    from govassist.compliance.tool import check_compliance
-    from govassist.llm import DummyLLM
+    from govassist.api.compliance.tool import check_compliance
+    from govassist.api.llm import DummyLLM
 
     compliance = [i for i in yaml.safe_load(QUESTIONS.read_text(encoding="utf-8")) if i["category"] == "compliance"]
     assert len(compliance) >= 3 and {i["expected_verdict"] for i in compliance} == {"pass", "fail"}

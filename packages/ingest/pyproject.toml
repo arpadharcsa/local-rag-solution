@@ -1,0 +1,19 @@
+[project]
+name = "govassist-ingest"
+version = "0.1.0"
+description = "Knowledge-base ingestion pipeline: load, clean, chunk, embed, index"
+requires-python = ">=3.13"
+dependencies = [
+    "govassist-core",
+    "pypdf==7.3.1",
+]
+
+[tool.uv.sources]
+govassist-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.9.14,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "govassist.ingest"

@@ -5,9 +5,9 @@ Usage (build the index first with ``python -m govassist.ingest``)::
     python -m eval.ablation                          # writes eval/ablation.md
     python -m eval.ablation --configs full,plain_rag
 
-Every configuration runs the whole evaluation set through ``govassist.workflow.run`` with
+Every configuration runs the whole evaluation set through ``govassist.api.workflow.run`` with
 some agentic steps switched off through the ablation switches of
-:mod:`govassist.config` (environment variables, read at call time). The compliance tool
+:mod:`govassist.core.config` (environment variables, read at call time). The compliance tool
 runs in every configuration: its verdict is deterministic and does not depend on them.
 """
 from __future__ import annotations
@@ -112,7 +112,7 @@ def render(results: dict[str, dict[str, Any]], mode: str, n_questions: int) -> s
         f"- LLM mode: {mode}",
         f"- Questions: {n_questions} (`eval/questions.yaml`), scored as in `eval/results.md`",
         "- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER`"
-        " (see `govassist/config.py`);"
+        " (see `packages/core/src/govassist/core/config.py`);"
         " the compliance tool runs in every configuration",
         "",
         "| " + " | ".join(header) + " |",

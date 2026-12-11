@@ -3,7 +3,7 @@
 - Generated: 2026-12-10 18:05 UTC
 - LLM mode: dummy
 - Questions: 19 (`eval/questions.yaml`), scored as in `eval/results.md`
-- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER` (see `govassist/config.py`); the compliance tool runs in every configuration
+- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER` (see `packages/core/src/govassist/core/config.py`); the compliance tool runs in every configuration
 
 | Configuration | In-scope score | Single-topic | Multi-topic | Compliance | Workflow recall | Out-of-scope abstained | False abstentions | Mean s / question | LLM calls / question | Errors |
 |---|---|---|---|---|---|---|---|---|---|---|

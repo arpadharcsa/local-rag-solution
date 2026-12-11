@@ -8,8 +8,7 @@ check, and answers with sources. The demo ends on the red **FAIL** badge.
 
 1. Start the app (see the README, section **Run**):
    ```bash
-   docker build -t govassist .
-   docker run --rm -p 8501:8501 govassist
+   OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
    ```
    With Ollama on this machine (`ollama serve`, `ollama pull llama3.2:3b`) the sidebar
    shows **LLM: local `llama3.2:3b`**. Without it the app falls back to the dummy LLM.
@@ -18,7 +17,7 @@ check, and answers with sources. The demo ends on the red **FAIL** badge.
 3. Fallback if the model is slow or missing on the day: restart with the dummy LLM. The
    storyline is the same; only the answer text is canned.
    ```bash
-   docker run --rm -p 8501:8501 -e LLM_PROVIDER=dummy govassist
+   LLM_PROVIDER=dummy docker compose up -d
    ```
 4. Reload the page so it opens on the welcome state.
 
@@ -41,5 +40,8 @@ check, and answers with sources. The demo ends on the red **FAIL** badge.
   to the dummy fallback (`LLM_PROVIDER=dummy`, step 3 above) and continue.
 - **An error card appears:** the page stays usable. Ask the next question; the error card
   names the fix (start Ollama or switch to dummy mode).
-- **No index:** the container builds it on first start (`start.sh` logs "building it from
-  data/kb"). Outside Docker run `python -m govassist.ingest` once.
+- **No index:** the `ingest` service builds it before the API starts
+  (`docker compose logs ingest`); `docker compose run --rm ingest` runs it again. Outside
+  Docker run `uv run python -m govassist.ingest` once.
+- **"Backend unreachable" in the sidebar:** the API is not up yet or failed; check
+  `docker compose ps` and `docker compose logs api`, then reload the page.

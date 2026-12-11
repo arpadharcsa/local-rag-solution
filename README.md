@@ -56,15 +56,25 @@ questions that go wrong, so they stay on.
 
 ## Architecture
 
-One Python package (`govassist/`), one deployable, one container. Streamlit, the
-evaluation script and the load test all call the workflow in-process.
+A [uv](https://docs.astral.sh/uv/) workspace: four packages under `packages/`, three
+deployables. Ingestion is a job that writes the index, the API owns the agent and reads
+the index, and the Streamlit UI only talks HTTP to the API. The evaluation script and the
+load test call the workflow in-process.
+
+| Package (`packages/…`) | Module | Contents | Depends on |
+|---|---|---|---|
+| `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `store` (embedding model, Chroma client, `search`, `warm_up`): the read side of the index | chromadb, sentence-transformers |
+| `govassist-ingest` (`ingest/`) | `govassist.ingest` | loaders, cleaning, chunking, incremental indexing; `python -m govassist.ingest` | core, pypdf |
+| `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `rag/`, `compliance/`, `server` (FastAPI) | core, LangGraph, FastAPI |
+| `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, theme, HTTP `client` | streamlit, httpx (no backend code) |
 
 ```mermaid
 flowchart LR
-    User([User]) --> UI[Streamlit chat :8501]
+    User([User]) --> UI[Streamlit UI :8501]
+    UI -- "HTTP: /llm, /ask/stream (NDJSON)" --> API[FastAPI :8000]
+    API --> WF[Main workflow StateGraph]
     Eval[eval.run_eval] --> WF
     Load[loadtest.run] --> WF
-    UI --> WF[Main workflow StateGraph]
     WF --> RAG[[RAG subgraph: retrieve / grade / rewrite]]
     WF --> CC[Compliance tool + rules.yaml]
     RAG --> VS[(Chroma index, ./.chroma)]
@@ -72,13 +82,19 @@ flowchart LR
     WF --> LLM
     LLM --> Oll[Ollama :11434]
     LLM -.fallback.-> Dummy[Dummy LLM]
-    KB[/data/kb/*.md/] --> Ingest[ingest CLI] --> VS
+    KB[/data/kb/*.md/] --> Ingest[ingest job] --> VS
 ```
+
+The API (`govassist.api.server`): `GET /health` (503 until the index exists), `GET /llm`
+(the LLM in use, for the mode card), `POST /ask` (the final state) and `POST /ask/stream`,
+which sends one JSON line per node run, exactly the `workflow.stream()` updates, then an
+`end` line, or an `error` line naming the node that was running. The UI draws the
+"Agent steps" panel from these lines as they arrive. Interactive docs at `/docs`.
 
 ### Main workflow
 
-`govassist/workflow.py` is a LangGraph `StateGraph` with 8 nodes. The diagram below is
-the output of `govassist.workflow.export_mermaid()`. Dotted arrows are conditional edges:
+`govassist.api.workflow` is a LangGraph `StateGraph` with 8 nodes. The diagram below is
+the output of `govassist.api.workflow.export_mermaid()`. Dotted arrows are conditional edges:
 the fan-out of one parallel `research_subtask` branch per sub-task (LangGraph `Send`), and
 the routing out of `check_completeness` and the one-rewrite loop out of `verify_answer`.
 
@@ -138,7 +154,7 @@ state keys the UI, the evaluation and the load test read are `answer`, `steps`
 
 ### RAG subgraph contract
 
-`govassist.rag.graph.rag_graph` is a separately compiled LangGraph (`retrieve` ->
+`govassist.api.rag.graph.rag_graph` is a separately compiled LangGraph (`retrieve` ->
 `grade_documents` -> `rewrite_query` loop, top-k 4, at most 2 rewrites). Its nodes are
 not part of the 6 above, and it runs on its own:
 
@@ -160,7 +176,7 @@ not part of the 6 above, and it runs on its own:
   `DUMMY_RELEVANCE_MAX_DISTANCE` (0.60, tuned on the sample knowledge base). With the
   dummy grader a rewrite cannot find anything closer than the first search did, so the
   rewrite loop only pays off with the LLM grader.
-- Try it: `python -m govassist.rag.graph "Which region may we host customer data in?"`
+- Try it: `uv run python -m govassist.api.rag.graph "Which region may we host customer data in?"`
 
 ### Tools
 
@@ -172,16 +188,16 @@ not part of the 6 above, and it runs on its own:
 
 `python -m govassist.ingest` reads every file under `data/kb/` that has a loader:
 Markdown (front matter, headings as sections), plain text, and PDF (one section per page,
-the PDF title as document title); add a reader to `ingest.LOADERS` for more formats.
+the PDF title as document title); add a reader to `govassist.ingest.pipeline.LOADERS` for more formats.
 Re-runs are **incremental**: each chunk records its file's path and SHA-256, so only new
 and changed files are re-chunked and re-embedded and removed files are deleted from the
 index; a change to the embedding model or chunking settings rebuilds it, as does
-`--full`. The container builds the index on its first start and reuses it afterwards; to
-pick up knowledge-base changes in a running stack, run
-`docker compose exec app python -m govassist.ingest`.
-2. **Compliance check**: `govassist.compliance.tool.check_compliance(data_type,
+`--full`. In compose the `ingest` job runs before the API on every `up`, so a changed
+knowledge base is picked up then; in a running stack, run `docker compose run --rm ingest`
+(the API reads the updated index on its next search).
+2. **Compliance check**: `govassist.api.compliance.tool.check_compliance(data_type,
    hosting_region, model_type, scenario="planned_solution")`, a pure function wrapped as
-   a LangChain `@tool`. It evaluates `govassist/compliance/rules.yaml` (data-only
+   a LangChain `@tool`. It evaluates `govassist/api/compliance/rules.yaml` (data-only
    matchers, no `eval`) and returns `{status: pass|fail, results: [{rule_id, passed,
    explanation, source}]}`; each `source` is a knowledge-base file. An invalid or missing
    parameter returns `{error: "invalid_parameter", parameter, allowed_values}` instead of
@@ -207,102 +223,119 @@ pick up knowledge-base changes in a running stack, run
 - **A deterministic compliance engine, not LLM judgement.** The verdict must be
   repeatable and citeable: the same parameters always give the same verdict, and each
   rule names the policy file it comes from. The LLM only extracts the parameters.
-- **In-process, single deployable.** Chroma persisted to a local folder, no API server
-  and no database server. Fewer moving parts for a PoC; the cost is that the load test
-  shares one Chroma client and one LLM between threads.
+- **Three deployables from one uv workspace.** Ingestion, backend and frontend have
+  different lifecycles and dependencies: ingestion runs when the knowledge base changes,
+  the API serves questions, and the UI needs neither torch nor Chroma (its image is a
+  fraction of the backend's). Ingestion as a compose job means the index is written once,
+  before the API starts, not by whichever server starts first. The packages share one
+  `uv.lock`, so every image and the CI install the same versions; the code stays in one
+  repository with one test run.
+- **Streamed steps over plain HTTP.** `/ask/stream` sends newline-delimited JSON (one
+  `workflow.stream()` update per line) rather than WebSockets or SSE: the UI reads it with
+  `httpx`'s `iter_lines()`, and its step-timeline code is the same one that consumed
+  `workflow.stream()` in-process. The cost is one local HTTP hop per question
+  (milliseconds next to the LLM's seconds).
+- **No database server.** Chroma is persisted to a folder (a volume in compose). Fewer
+  moving parts for a PoC; the cost is that the API and the load test share one Chroma
+  client and one LLM between threads.
 - **Built-in timing.** A `timed(stage)` decorator wraps every node and the retrieval, and
   the LLM client records each call by kind. The UI shows the durations and the load test
   derives its bottleneck from the same numbers.
 - **No runtime network calls** apart from the local Ollama: the embedding model is baked
-  into the image, web fonts are not fetched (system fonts), Chroma and Streamlit
-  telemetry are off in the container.
+  into the backend images, web fonts are not fetched (system fonts), Chroma and Streamlit
+  telemetry are off in the containers.
 
 ## Run
 
-### With Docker (recommended)
+### With docker compose (recommended)
 
-Needs Docker only. The image bundles the code, the knowledge base and the embedding
-model; the first start builds the index (about a minute), later starts reuse it.
+Needs Docker only. `docker-compose.yml` runs three services built from the one
+`Dockerfile` (one target each):
 
-```bash
-docker build -t govassist .
-docker run --rm -p 8501:8501 govassist
-```
+| Service | Image target | What it does |
+|---|---|---|
+| `ingest` | `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
+| `api` | `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
+| `ui` | `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
 
-Open <http://localhost:8501> and click the **Demo** example in the sidebar.
-
-The container looks for Ollama on the Docker host (`http://host.docker.internal:11434`).
-If it cannot reach it, or the model is not pulled, the app uses the dummy LLM and the
-sidebar shows the warning. To choose the dummy LLM explicitly:
-
-```bash
-docker run --rm -p 8501:8501 -e LLM_PROVIDER=dummy govassist
-```
-
-On Linux, add `--add-host=host.docker.internal:host-gateway` to reach an Ollama on the
-host. To keep the index between runs, mount a volume:
-`docker run --rm -p 8501:8501 -v govassist_index:/app/.chroma govassist`.
-
-### With docker compose (optional)
-
-`docker-compose.yml` runs the app, and behind the `llm` profile an Ollama container that
-pulls the model on first start (about 2 GB):
+`api` starts once `ingest` succeeded, `ui` once the API is healthy. The backend images
+bundle the embedding model; the first ingestion takes about a minute, later ones only
+embed new and changed files.
 
 ```bash
+# Ollama already running on this machine (the default: the API looks for it on the Docker host)
+OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
+
 # dummy LLM only (no model, instant start)
 LLM_PROVIDER=dummy docker compose up -d --build
 
-# Ollama in a container next to the app
+# Ollama in a container next to the app (pulls the model on first start, about 2 GB)
 docker compose --profile llm up -d --build
-
-# Ollama already running on this machine
-OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
 ```
 
-With the `llm` profile the model may still be downloading when the app starts. The app
+`docker compose up -d --build` without variables expects the `llm` profile's Ollama at
+`http://ollama:11434`. Open <http://localhost:8501> and click the **Demo** example in the
+sidebar. If the API cannot reach Ollama, or the model is not pulled, it uses the dummy
+LLM and the sidebar shows the warning.
+
+With the `llm` profile the model may still be downloading when the API starts. The API
 then runs on the dummy LLM and probes Ollama again every 30 s (`OLLAMA_REPROBE_SECONDS`);
 once `docker compose logs ollama-pull` shows the pull finished, the next question uses the
-local model, with no restart.
-`docker compose --profile llm down` stops everything and keeps the volumes.
+local model, with no restart. After editing `data/kb`, update the index with
+`docker compose run --rm ingest`. `docker compose --profile llm down` stops everything
+and keeps the volumes.
 
-### Locally (Python 3.11+)
+One image on its own: `docker build --target api -t govassist-api .` (or `ingest`;
+`docker build -t govassist .` builds the `ui` image, the last stage).
+
+### Locally (uv)
+
+The repository is a [uv](https://docs.astral.sh/uv/) workspace: `uv sync` creates
+`.venv` with Python 3.13 (from `.python-version`), every package of `packages/` (editable)
+and the dev tools, exactly as pinned in `uv.lock`.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m govassist.ingest               # builds ./.chroma from data/kb; re-runs are incremental
-streamlit run govassist/ui/app.py        # http://localhost:8501
+uv sync
+uv run python -m govassist.ingest                       # builds ./.chroma from data/kb; re-runs are incremental
+uv run uvicorn govassist.api.server:app --port 8000     # backend, http://localhost:8000/docs
+uv run govassist-ui                                     # frontend, http://localhost:8501 (2nd terminal)
 ```
 
-Without Ollama, prefix the last command with `LLM_PROVIDER=dummy`.
+Without Ollama, prefix the API command with `LLM_PROVIDER=dummy`. The UI finds the API at
+`http://localhost:8000` by default (`GOVASSIST_API_URL` to change it). `govassist-ui` is
+`streamlit run packages/ui/src/govassist/ui/app.py`; run it from the repository root so
+Streamlit picks up the theme in `.streamlit/config.toml`.
 
-Tests (dummy LLM, no network), lint and type check (the CI in `.github/workflows/ci.yml`
-runs the same three):
+Tests (dummy LLM, no network; the UI tests drive the real API in-process), lint and type
+check (the CI in `.github/workflows/ci.yml` runs the same three):
 
 ```bash
-pip install -r requirements-dev.txt
-LLM_PROVIDER=dummy pytest -q
-ruff check . && mypy
+uv run pytest -q
+uv run ruff check . && uv run mypy
 ```
 
-Evaluation and load test (they write the result files quoted below):
+Evaluation and load test (they write the result files quoted below; both call the
+workflow in-process, so they measure the agent, not HTTP):
 
 ```bash
-LLM_PROVIDER=dummy python -m eval.run_eval
-LLM_PROVIDER=dummy python -m loadtest.run --queries 50 --concurrency 2
-LLM_PROVIDER=dummy python -m eval.ablation      # one agentic step off at a time
+LLM_PROVIDER=dummy uv run python -m eval.run_eval
+LLM_PROVIDER=dummy uv run python -m loadtest.run --queries 50 --concurrency 2
+LLM_PROVIDER=dummy uv run python -m eval.ablation      # one agentic step off at a time
 # the same with the local model, as committed:
-python -m eval.run_eval --out eval/results.ollama.md --csv eval/results.ollama.csv
-python -m eval.ablation --out eval/ablation.ollama.md
-python -m loadtest.run --queries 100 --concurrency 2 --timeout 300 \
+uv run python -m eval.run_eval --out eval/results.ollama.md --csv eval/results.ollama.csv
+uv run python -m eval.ablation --out eval/ablation.ollama.md
+uv run python -m loadtest.run --queries 100 --concurrency 2 --timeout 300 \
   --out loadtest/report.ollama.md --json loadtest/report.ollama.json
 ```
+
+To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core`,
+`govassist-ingest`, `govassist-ui`; `uv add --dev` for a tool), then commit `uv.lock`.
 
 ## LLM modes and trade-offs
 
 One setting chooses the provider: `LLM_PROVIDER=ollama` (the default) or
 `LLM_PROVIDER=dummy`. `LLM_MODEL` names the Ollama model (default `llama3.2:3b`) and
-`OLLAMA_BASE_URL` its address (default `http://localhost:11434`; in the container
+`OLLAMA_BASE_URL` its address (default `http://localhost:11434`; in the api container
 `http://host.docker.internal:11434`). If ollama is chosen but unreachable, the app falls
 back to dummy with a WARNING in the log and a banner in the UI, and probes Ollama again
 every 30 s (`OLLAMA_REPROBE_SECONDS`), so a later `ollama serve` or finished pull is picked

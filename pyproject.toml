@@ -1,7 +1,50 @@
-# Tool configuration only: the app is run from the source tree (see README › Run).
+# uv workspace (monorepo). Members under packages/:
+#   govassist-core    shared config, timing and the vector-index store (embedding model + Chroma)
+#   govassist-ingest  ingestion pipeline: python -m govassist.ingest
+#   govassist-api     backend: LangGraph workflow, RAG subgraph, compliance tool
+#   govassist-ui      Streamlit frontend
+#
+#   uv sync           # .venv with every member (editable) and the dev tools, from uv.lock
+#   uv run pytest -q
+
+[project]
+name = "govassist-workspace"
+version = "0.1.0"
+description = "Agentic RAG Engineering & AI Governance Assistant (PoC): workspace root"
+requires-python = ">=3.13"
+dependencies = ["govassist-core", "govassist-ingest", "govassist-api", "govassist-ui"]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.14.10",
+    "mypy==1.19.1",
+    "types-PyYAML",
+    "httpx==0.29.0",
+]
+
+[tool.uv]
+package = false   # the root only ties the members together; eval/ and loadtest/ run from the tree
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+govassist-core = { workspace = true }
+govassist-ingest = { workspace = true }
+govassist-api = { workspace = true }
+govassist-ui = { workspace = true }
+# CPU-only torch on Linux (CI, Docker), so sentence-transformers does not pull the CUDA
+# wheels (GBs). macOS wheels on PyPI are CPU/MPS already. Applies to every member.
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py313"
 line-length = 120
 extend-exclude = [".chroma"]
 
@@ -15,18 +58,29 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]
-"govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
-"tests/test_theme.py" = ["E501"]     # embedded design-token JSON
+"packages/*/tests/*" = ["B011"]
+"packages/ui/src/govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
+"packages/ui/tests/test_theme.py" = ["E501"]         # embedded design-token JSON
 
 [tool.ruff.lint.isort]
 known-first-party = ["govassist", "eval", "loadtest", "tests"]
 
 [tool.mypy]
-files = ["govassist", "eval", "loadtest"]
+# govassist is a namespace package split over the members' src/ folders.
+mypy_path = ["packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src"]
+explicit_package_bases = true
+files = [
+    "packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src",
+    "eval", "loadtest",
+]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 check_untyped_defs = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages"]
+# importlib: every package has a tests/ folder, so test modules are not imported by
+# folder name; the root conftest.py and tests/helpers.py are shared by all of them.
+addopts = ["--import-mode=importlib"]
+pythonpath = ["."]

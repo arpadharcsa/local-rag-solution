@@ -6,12 +6,12 @@ This is also the contract test for the state keys the UI, eval and load test rea
 """
 import pytest
 
-from tests.conftest import DEMO_QUESTION
+from tests.helpers import DEMO_QUESTION
 
 
 @pytest.fixture
 def wf(index_env):
-    from govassist import workflow
+    from govassist.api import workflow
 
     return workflow
 
