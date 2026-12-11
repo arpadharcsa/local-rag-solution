@@ -1,8 +1,9 @@
 """Read side of the knowledge-base index: the embedding model, the Chroma client and search.
 
 Shared by the ingestion pipeline (:mod:`govassist.ingest`), which writes the index, and the
-backend (:mod:`govassist.api`), which queries it. Chunk metadata contract:
-``{source, doc_type (adr|runbook|policy), title, section}``, plus ``path`` and ``file_hash``.
+backend (:mod:`govassist.api`), which queries it. The embedding model is LangChain's
+``HuggingFaceEmbeddings`` and the index LangChain's ``Chroma`` vector store. Chunk metadata
+contract: ``{source, doc_type (adr|runbook|policy), title, section}``, plus ``path``.
 """
 
 from __future__ import annotations
@@ -17,9 +18,9 @@ from . import config
 if TYPE_CHECKING:  # imported lazily at run time: both are slow to import
     import numpy as np
     from chromadb.api import ClientAPI
-    from chromadb.api.models.Collection import Collection
+    from langchain_chroma import Chroma
+    from langchain_huggingface import HuggingFaceEmbeddings
     from numpy.typing import NDArray
-    from sentence_transformers import SentenceTransformer
 
 INDEX_NOT_BUILT = "Knowledge-base index not found. Build it with: python -m govassist.ingest"
 
@@ -35,8 +36,7 @@ class ChunkMetadata(TypedDict):
     doc_type: str  # adr | runbook | policy
     title: str
     section: str
-    path: str  # file path relative to the KB folder
-    file_hash: str  # sha256 of the file, for the incremental update
+    path: str  # file path relative to the KB folder: the source id of the incremental update
 
 
 class RetrievedChunk(TypedDict):
@@ -51,32 +51,35 @@ class RetrievedChunk(TypedDict):
 # workers). Creating either one from two threads at once fails (Chroma raises
 # KeyError / AttributeError / "Could not connect to tenant"), so creation is serialised
 # behind one lock with a double check; the fast path after creation takes no lock.
-_EMBEDDER: SentenceTransformer | None = None
+_EMBEDDINGS: HuggingFaceEmbeddings | None = None
 _CLIENTS: dict[str, ClientAPI] = {}
 _INIT_LOCK = threading.RLock()
 
 
-def get_embedder() -> SentenceTransformer:
-    """Cached sentence-transformer (loaded once per process, thread-safe)."""
-    global _EMBEDDER
-    if _EMBEDDER is None:
+def get_embeddings() -> HuggingFaceEmbeddings:
+    """Cached embedding model producing unit-length vectors (loaded once per process, thread-safe)."""
+    global _EMBEDDINGS
+    if _EMBEDDINGS is None:
         with _INIT_LOCK:
-            if _EMBEDDER is None:
-                from sentence_transformers import SentenceTransformer
+            if _EMBEDDINGS is None:
+                from langchain_huggingface import HuggingFaceEmbeddings
 
-                _EMBEDDER = SentenceTransformer(config.EMBEDDING_MODEL)
-    return _EMBEDDER
+                _EMBEDDINGS = HuggingFaceEmbeddings(
+                    model=config.EMBEDDING_MODEL, encode_kwargs={"normalize_embeddings": True}
+                )
+    return _EMBEDDINGS
 
 
 def embed(texts: list[str]) -> NDArray[np.float32]:
     """Unit-length embedding vectors of ``texts``, one row per text (so a dot product is the cosine)."""
-    vectors = get_embedder().encode(texts, normalize_embeddings=True, show_progress_bar=False, convert_to_numpy=True)
-    return cast("NDArray[np.float32]", vectors)
+    import numpy as np
+
+    return np.asarray(get_embeddings().embed_documents(texts), dtype=np.float32)
 
 
 def get_client(chroma_dir: Path | str | None = None) -> ClientAPI:
     """Cached Chroma ``PersistentClient`` per folder (thread-safe)."""
-    path = str(chroma_dir or config.chroma_dir())
+    path = str(chroma_dir or config.get_settings().chroma_dir)
     client = _CLIENTS.get(path)
     if client is None:
         with _INIT_LOCK:
@@ -88,10 +91,16 @@ def get_client(chroma_dir: Path | str | None = None) -> ClientAPI:
     return client
 
 
-def reset_caches() -> None:
-    """Forget cached Chroma clients (tests that switch index folders call this)."""
-    with _INIT_LOCK:
-        _CLIENTS.clear()
+def vector_store(client: ClientAPI, collection_metadata: dict[str, str] | None = None) -> Chroma:
+    """The knowledge-base collection as a LangChain vector store; created when it does not exist."""
+    from langchain_chroma import Chroma
+
+    return Chroma(
+        collection_name=config.COLLECTION_NAME,
+        embedding_function=get_embeddings(),
+        client=client,
+        collection_metadata=collection_metadata,
+    )
 
 
 def warm_up(chroma_dir: Path | str | None = None) -> float:
@@ -115,37 +124,30 @@ def search(
     ``where`` is an optional Chroma metadata filter, e.g. ``{"source": "x.md"}``.
     Raises :class:`IndexNotBuiltError` when the index has not been built.
     """
-    collection = find_collection(get_client(chroma_dir))
-    if collection is None:
+    client = get_client(chroma_dir)
+    if not _collection_exists(client):
         raise IndexNotBuiltError(INDEX_NOT_BUILT)
-    count = collection.count()
-    if count == 0:
-        return []
-    result = collection.query(
-        query_embeddings=embed([query])[0],
-        n_results=min(k, count),
-        where=dict(where) if where else None,
-        include=["documents", "metadatas", "distances"],
-    )
-    texts, metadatas, distances = result["documents"], result["metadatas"], result["distances"]
-    if texts is None or metadatas is None or distances is None:
-        raise RuntimeError("Chroma returned a query result without documents, metadatas or distances")
+    hits = vector_store(client).similarity_search_with_score(query, k=k, filter=where)
     return [
-        RetrievedChunk(text=text, metadata=cast(ChunkMetadata, dict(meta)), distance=float(distance))
-        for text, meta, distance in zip(texts[0], metadatas[0], distances[0], strict=True)
+        RetrievedChunk(text=doc.page_content, metadata=cast(ChunkMetadata, doc.metadata), distance=float(distance))
+        for doc, distance in hits
     ]
 
 
-def find_collection(client: ClientAPI) -> Collection | None:
-    """The knowledge-base collection, or ``None`` when it has not been built yet."""
+def collection_metadata(client: ClientAPI) -> dict[str, object] | None:
+    """The knowledge-base collection's own metadata, or ``None`` when it has not been built yet."""
     from chromadb.errors import NotFoundError
 
     try:
-        return client.get_collection(config.COLLECTION_NAME)
+        return dict(client.get_collection(config.COLLECTION_NAME).metadata or {})
     except NotFoundError:
         return None
 
 
+def _collection_exists(client: ClientAPI) -> bool:
+    return collection_metadata(client) is not None
+
+
 def index_exists(chroma_dir: Path | str | None = None) -> bool:
     """True when the knowledge-base index has been built in ``chroma_dir``."""
-    return find_collection(get_client(chroma_dir)) is not None
+    return _collection_exists(get_client(chroma_dir))

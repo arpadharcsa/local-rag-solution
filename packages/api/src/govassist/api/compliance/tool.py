@@ -26,18 +26,22 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import yaml
 from langchain_core.tools import StructuredTool
 
 RULES_PATH = Path(__file__).with_name("rules.yaml")
 
+DataType = Literal["public", "internal", "customer_pii"]
+HostingRegion = Literal["eu-west", "eu-central", "us-east", "ap-south"]
+ModelType = Literal["self_hosted", "third_party_api"]
+Scenario = Literal["planned_solution", "incident"]
 ALLOWED_VALUES: dict[str, list[str]] = {
-    "data_type": ["public", "internal", "customer_pii"],
-    "hosting_region": ["eu-west", "eu-central", "us-east", "ap-south"],
-    "model_type": ["self_hosted", "third_party_api"],
-    "scenario": ["planned_solution", "incident"],
+    "data_type": list(get_args(DataType)),
+    "hosting_region": list(get_args(HostingRegion)),
+    "model_type": list(get_args(ModelType)),
+    "scenario": list(get_args(Scenario)),
 }
 DEFAULT_SCENARIO = "planned_solution"
 

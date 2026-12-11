@@ -1,1 +1,1 @@
-"""Streamlit UI: the theme (``theme``), render helpers (``components``) and the chat page."""
+"""Streamlit UI: the chat page (``app``), its step timeline (``timeline``) and the HTTP ``client``."""

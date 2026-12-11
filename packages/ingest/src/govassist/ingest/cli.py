@@ -10,6 +10,8 @@ from govassist.core import config
 
 from .pipeline import IngestSummary, ingest
 
+logger = logging.getLogger(__name__)
+
 
 def main(argv: list[str] | None = None) -> int:
     """Run one ingestion with the command-line options and print what it did."""
@@ -19,9 +21,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full", action="store_true", help="drop and rebuild the whole index")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logger.info("Settings: %s", config.get_settings().model_dump_json())
 
     summary = ingest(args.kb_dir, args.chroma_dir, full=args.full)
-    print(format_summary(summary, args.chroma_dir or config.chroma_dir()))
+    print(format_summary(summary, args.chroma_dir or config.get_settings().chroma_dir))
     return 0
 
 
@@ -33,6 +36,5 @@ def format_summary(summary: IngestSummary, chroma_dir: Path | str) -> str:
         f"Ingested {summary.documents} documents ({types}); "
         f"skipped {summary.skipped}; {summary.chunks} chunks indexed "
         f"into collection '{config.COLLECTION_NAME}' at {chroma_dir} "
-        f"({how}: {summary.added} added, {summary.updated} changed, {summary.removed} removed, "
-        f"{summary.unchanged} unchanged)"
+        f"({how}: {summary.added} chunks added, {summary.unchanged} unchanged, {summary.removed} removed)"
     )

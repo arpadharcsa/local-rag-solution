@@ -3,7 +3,7 @@
 - Generated: 2026-12-10 17:15 UTC
 - LLM model: llama3.2:3b
 - Questions: 19 (`benchmarks/eval/questions.yaml`), scored as in `reports/eval/results.md`
-- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER` (see `packages/core/src/govassist/core/config.py`); the compliance tool runs in every configuration
+- Switches: `GOVASSIST_DECOMPOSE`, `GOVASSIST_MAX_REWRITES`, `GOVASSIST_EXTRA_SEARCH`, `GOVASSIST_RULE_EVIDENCE`, `GOVASSIST_VERIFY_ANSWER` (see `packages/core/src/govassist/core/config.py`); the compliance tool runs in every configuration
 
 | Configuration | In-scope score | Single-topic | Multi-topic | Compliance | Workflow recall | Out-of-scope abstained | False abstentions | Mean s / question | LLM calls / question | Errors |
 |---|---|---|---|---|---|---|---|---|---|---|

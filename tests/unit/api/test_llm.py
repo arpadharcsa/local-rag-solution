@@ -129,9 +129,9 @@ def test_ollama_client_uses_local_model_without_api_key(monkeypatch):
 def test_default_base_url_is_localhost_and_env_overrides(monkeypatch):
     from govassist.core import config
 
-    assert config.ollama_base_url() == "http://localhost:11434"
-    monkeypatch.setenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434/")
-    assert config.ollama_base_url() == "http://host.docker.internal:11434"
+    assert config.get_settings().ollama_base_url == "http://localhost:11434"
+    monkeypatch.setenv("GOVASSIST_OLLAMA_BASE_URL", "http://host.docker.internal:11434/")
+    assert config.get_settings().ollama_base_url == "http://host.docker.internal:11434"
 
 
 def test_model_name_present_matching():
@@ -152,6 +152,32 @@ def test_every_prompt_kind_has_an_output_cap(monkeypatch):
     assert all(0 < n <= 1000 for n in caps_by_kind.values())
     assert caps_by_kind["grade"] <= 10 and caps_by_kind["judge"] <= 10  # one-word answers
     assert set(client._chats) == set(llm.PROMPT_KINDS)
+
+
+@pytest.mark.usefixtures("real_ollama_client")
+def test_a_structured_call_constrains_ollama_to_the_schema(monkeypatch):
+    structured = {}
+
+    class StructuredChat(_FakeChat):
+        def with_structured_output(self, schema, method):
+            structured.update(schema=schema, method=method)
+            return self
+
+        def invoke(self, messages):
+            super().invoke(messages)
+            return llm.Verdict("yes")
+
+    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
+    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: StructuredChat())
+
+    assert llm.get_llm().invoke_structured("judge", "Question: q", llm.Verdict).yes
+    assert structured == {"schema": llm.Verdict, "method": "json_schema"}
+
+
+def test_structured_calls_are_timed_by_prompt_kind():
+    with use_accumulator(TimingAccumulator()) as acc:
+        llm.get_llm().invoke_structured("grade", "x", llm.Verdict)
+    assert len(acc.calls()["llm.grade"]) == 1
 
 
 def test_ollama_client_passes_the_cap_to_chatollama():

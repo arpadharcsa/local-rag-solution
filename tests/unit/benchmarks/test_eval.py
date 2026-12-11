@@ -5,7 +5,6 @@ script's own logic); the question file is the committed ``benchmarks/eval/questi
 """
 
 import csv
-import json
 
 import pytest
 import yaml
@@ -62,7 +61,7 @@ def test_expected_verdicts_are_what_the_compliance_tool_returns():
     compliance = [i for i in yaml.safe_load(QUESTIONS.read_text(encoding="utf-8")) if i["category"] == "compliance"]
     assert len(compliance) >= 3 and {i["expected_verdict"] for i in compliance} == {"pass", "fail"}
     for item in compliance:
-        params = json.loads(DummyLLM()._extract_params(item["question"]))
+        params = DummyLLM()._extract_params(item["question"])
         status, failed = scoring.actual_verdict(check_compliance(**params))
         assert status == item["expected_verdict"], item["id"]
         assert set(failed) == set(item["expected_failed_rules"]), item["id"]

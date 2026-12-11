@@ -13,6 +13,7 @@ from collections import Counter
 
 import pytest
 
+from govassist.api.workflow.parsing import Subtasks
 from govassist.core.timing import TimingAccumulator, use_accumulator
 from tests.support.dummy_llm import DummyLLM
 from tests.support.helpers import DEMO_QUESTION
@@ -116,7 +117,7 @@ def _steps(state, name):
 
 
 def _dummy_subtasks(question):
-    return json.loads(DummyLLM().invoke("decompose", question))
+    return DummyLLM().invoke_structured("decompose", question, Subtasks).root
 
 
 # ---- graph structure -----------------------------------------------------------------
@@ -242,27 +243,31 @@ def test_simple_question_stays_one_subtask_without_extra_search(wf, fake_rag):
     assert state["answer"].strip()
 
 
-class ScriptedLLM:
-    """Dummy LLM with some prompt kinds overridden (a value or an exception)."""
-
-    model = "dummy"
+class ScriptedLLM(DummyLLM):
+    """Dummy LLM with some prompt kinds overridden (a raw answer or an exception)."""
 
     def __init__(self, **overrides):
-        self.dummy = DummyLLM()
         self.overrides = overrides
 
-    def invoke(self, kind, prompt):
+    def _complete(self, kind, prompt):
         if kind in self.overrides:
             value = self.overrides[kind]
             if isinstance(value, Exception):
                 raise value
             return value
-        return self.dummy.invoke(kind, prompt)
+        return super()._complete(kind, prompt)
 
 
 @pytest.mark.parametrize(
     "decompose_output",
-    [RuntimeError("LLM unreachable"), "not json at all", "[]", '{"a": 1}', "[1, 2]", '["", "  "]'],
+    [
+        RuntimeError("LLM unreachable"),
+        "not json at all",
+        "[]",
+        '{"a": 1}',
+        "[1, 2]",
+        '["", "  "]',
+    ],
 )
 def test_decompose_failure_falls_back_to_one_subtask(monkeypatch, wf, fake_rag, decompose_output):
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=decompose_output))
@@ -272,9 +277,9 @@ def test_decompose_failure_falls_back_to_one_subtask(monkeypatch, wf, fake_rag, 
     assert state["answer"].strip()
 
 
-def test_decompose_accepts_json_inside_prose_and_caps_at_four(monkeypatch, wf, fake_rag):
+def test_decompose_caps_the_subtasks_at_four(monkeypatch, wf, fake_rag):
     six = json.dumps([f"topic {i}" for i in range(6)])
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=f"Sure! Here you go:\n{six}\n"))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=six))
     state = wf.run("anything")
     assert state["subtasks"] == ["topic 0", "topic 1", "topic 2", "topic 3"]
 
@@ -348,8 +353,8 @@ def test_undeterminable_or_invalid_parameters_skip_compliance(monkeypatch, wf, f
     assert "run_compliance_check" not in _names(state)
 
 
-def test_parameters_from_the_llm_are_normalised(monkeypatch, wf, fake_rag):
-    raw = 'Result: {"data_type": " Public ", "hosting_region": "EU-West", "model_type": "self_hosted"}'
+def test_valid_parameters_from_the_llm_are_used(monkeypatch, wf, fake_rag):
+    raw = '{"data_type": "public", "hosting_region": "eu-west", "model_type": "self_hosted"}'
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
     state = wf.run(DEMO_QUESTION)
     expected = {"data_type": "public", "hosting_region": "eu-west", "model_type": "self_hosted"}
@@ -544,14 +549,14 @@ def test_invalid_parameters_skip_the_rule_evidence(monkeypatch, wf, fake_rag, fa
 
 # ---- ablation switches (benchmarks/eval/ablation.py) -----------------------------------
 def test_decompose_off_keeps_the_question_whole_without_an_llm_call(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("DECOMPOSE", "off")
+    monkeypatch.setenv("GOVASSIST_DECOMPOSE", "off")
     state = wf.run(DEMO_QUESTION)
     assert state["subtasks"] == [DEMO_QUESTION] and fake_rag.calls == [DEMO_QUESTION]
     assert "llm.decompose" not in state["call_counts"]
 
 
 def test_extra_search_off_reports_an_empty_subtask_after_one_search(monkeypatch, wf):
-    monkeypatch.setenv("EXTRA_SEARCH", "off")
+    monkeypatch.setenv("GOVASSIST_EXTRA_SEARCH", "off")
     fake = FakeRag(empty=lambda q: True)
     monkeypatch.setattr(wf.nodes, "rag_graph", fake)
     state = wf.run(DEMO_QUESTION)
@@ -560,7 +565,7 @@ def test_extra_search_off_reports_an_empty_subtask_after_one_search(monkeypatch,
 
 
 def test_rule_evidence_off_skips_the_evidence_search(monkeypatch, wf, fake_rag, fake_evidence):
-    monkeypatch.setenv("RULE_EVIDENCE", "0")
+    monkeypatch.setenv("GOVASSIST_RULE_EVIDENCE", "0")
     state = wf.run(DEMO_QUESTION)
     assert fake_evidence == [] and state["rule_evidence"] == []
     assert _steps(state, "collect_rule_evidence")[0]["status"] == "skipped"
@@ -568,6 +573,10 @@ def test_rule_evidence_off_skips_the_evidence_search(monkeypatch, wf, fake_rag, 
 
 
 # ---- verify_answer: the grounding check ----------------------------------------------
+YES = '"yes"'  # the raw judge answer: a JSON string
+NO = '"no"'
+
+
 class RecordingLLM(ScriptedLLM):
     """ScriptedLLM that records every (kind, prompt); a list override answers call by call."""
 
@@ -575,19 +584,19 @@ class RecordingLLM(ScriptedLLM):
         super().__init__(**overrides)
         self.prompts = []
 
-    def invoke(self, kind, prompt):
+    def _complete(self, kind, prompt):
         self.prompts.append((kind, prompt))
         value = self.overrides.get(kind)
         if isinstance(value, list):
             return value.pop(0) if len(value) > 1 else value[0]
-        return super().invoke(kind, prompt)
+        return super()._complete(kind, prompt)
 
     def kinds(self, kind):
         return [p for k, p in self.prompts if k == kind]
 
 
 def test_a_supported_answer_is_verified_once_and_returned_unchanged(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("VERIFY_JUDGE", "on")
+    monkeypatch.setenv("GOVASSIST_VERIFY_JUDGE", "on")
     llm = RecordingLLM()
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
@@ -601,8 +610,8 @@ def test_a_supported_answer_is_verified_once_and_returned_unchanged(monkeypatch,
 
 
 def test_an_unsupported_answer_is_rewritten_once_with_the_feedback(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("VERIFY_JUDGE", "on")
-    llm = RecordingLLM(judge=["no", "yes"])
+    monkeypatch.setenv("GOVASSIST_VERIFY_JUDGE", "on")
+    llm = RecordingLLM(judge=[NO, YES])
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     answers = llm.kinds("answer")
@@ -616,8 +625,8 @@ def test_an_unsupported_answer_is_rewritten_once_with_the_feedback(monkeypatch, 
 
 
 def test_an_answer_still_unsupported_after_the_rewrite_is_flagged_not_looped(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("VERIFY_JUDGE", "on")
-    llm = RecordingLLM(judge="no")
+    monkeypatch.setenv("GOVASSIST_VERIFY_JUDGE", "on")
+    llm = RecordingLLM(judge=NO)
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert len(llm.kinds("answer")) == wf.MAX_ANSWER_DRAFTS == 2
@@ -627,7 +636,7 @@ def test_an_answer_still_unsupported_after_the_rewrite_is_flagged_not_looped(mon
 
 
 def test_a_citation_of_a_file_no_search_returned_fails_verification(monkeypatch, wf, fake_rag):
-    llm = RecordingLLM(answer="Per invented-policy.md, anything goes.", judge="yes")
+    llm = RecordingLLM(answer="Per invented-policy.md, anything goes.", judge=YES)
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
     assert state["verification"]["unsupported_citations"] == ["invented-policy.md"]
@@ -636,7 +645,7 @@ def test_a_citation_of_a_file_no_search_returned_fails_verification(monkeypatch,
 
 
 def test_a_failing_judge_falls_back_to_the_citation_check(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("VERIFY_JUDGE", "on")
+    monkeypatch.setenv("GOVASSIST_VERIFY_JUDGE", "on")
     llm = RecordingLLM(judge=RuntimeError("judge down"))
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
@@ -645,7 +654,7 @@ def test_a_failing_judge_falls_back_to_the_citation_check(monkeypatch, wf, fake_
 
 
 def test_nothing_retrieved_needs_no_judge_and_no_answer_call(monkeypatch, wf):
-    monkeypatch.setenv("VERIFY_JUDGE", "on")
+    monkeypatch.setenv("GOVASSIST_VERIFY_JUDGE", "on")
     monkeypatch.setattr(wf.nodes, "rag_graph", FakeRag(empty=lambda q: True))
     llm = RecordingLLM(answer="Argentina won it (2022_FIFA_World_Cup_Final.txt).")
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
@@ -658,8 +667,8 @@ def test_nothing_retrieved_needs_no_judge_and_no_answer_call(monkeypatch, wf):
 
 
 def test_the_llm_judge_is_off_by_default(monkeypatch, wf, fake_rag):
-    monkeypatch.delenv("VERIFY_JUDGE", raising=False)
-    llm = RecordingLLM(judge="no")
+    monkeypatch.delenv("GOVASSIST_VERIFY_JUDGE", raising=False)
+    llm = RecordingLLM(judge=NO)
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert llm.kinds("judge") == [] and len(llm.kinds("answer")) == 1
@@ -667,8 +676,8 @@ def test_the_llm_judge_is_off_by_default(monkeypatch, wf, fake_rag):
 
 
 def test_verify_answer_off_skips_the_check(monkeypatch, wf, fake_rag):
-    monkeypatch.setenv("VERIFY_ANSWER", "off")
-    llm = RecordingLLM(judge="no")
+    monkeypatch.setenv("GOVASSIST_VERIFY_ANSWER", "off")
+    llm = RecordingLLM(judge=NO)
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert llm.kinds("judge") == [] and len(llm.kinds("answer")) == 1

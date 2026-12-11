@@ -3,21 +3,31 @@
 A loader per file suffix (``LOADERS``) turns a file into Markdown-like text. A file that
 cannot be read, or has nothing left after cleaning, is skipped with a WARNING, so one bad
 file never stops the ingestion.
+
+Chunking is LangChain's: ``MarkdownHeaderTextSplitter`` cuts the document into sections at
+its headings (a PDF page is a ``##`` section), then ``RecursiveCharacterTextSplitter`` cuts
+each section into overlapping chunks, so a chunk never spans two sections. Every chunk
+starts with ``<title> - <section>``: that tells the embedding model (and the reader of a
+search hit) where the text comes from, and it counts towards ``CHUNK_MAX_CHARS``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from langchain_core.documents import Document
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+
 from govassist.core import config
 
-from .chunking import Chunk, build_chunks
-from .markdown import clean_markdown, first_h1, parse_front_matter
+from .markdown import clean_markdown, parse_front_matter
 
 logger = logging.getLogger(__name__)
+
+_HEADING_LEVELS = [("#" * level, f"h{level}") for level in range(1, 7)]
+_SECTION_SPLITTER = MarkdownHeaderTextSplitter(headers_to_split_on=_HEADING_LEVELS)
 
 
 def _read_text(path: Path) -> str:
@@ -52,20 +62,11 @@ def kb_files(kb_root: Path) -> list[Path]:
     return sorted(path for path in kb_root.rglob("*") if path.is_file() and path.suffix.lower() in LOADERS)
 
 
-def relative_path(path: Path, kb_root: Path) -> str:
-    """The file's path under the KB folder: its key in the index (chunk metadata ``path``)."""
-    return path.relative_to(kb_root).as_posix()
-
-
-def file_hash(path: Path) -> str:
-    """The sha256 of the file's bytes: a changed hash means the file must be re-embedded."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def load_document(path: Path, rel_path: str) -> list[Chunk] | None:
+def load_document(path: Path, kb_root: Path) -> list[Document] | None:
     """Chunks of one file, or ``None`` when it is unreadable or empty (WARNING logged).
 
-    ``rel_path`` is the file's :func:`relative_path`; its top folder gives the doc type.
+    Each chunk's metadata is ``{source, doc_type, title, section, path}``; ``path`` is the
+    file's path under ``kb_root``, and its top folder gives the doc type.
     """
     try:
         raw = LOADERS[path.suffix.lower()](path)
@@ -73,20 +74,45 @@ def load_document(path: Path, rel_path: str) -> list[Chunk] | None:
         logger.warning("Skipping unreadable file %s: %s", path, exc)
         return None
     front_matter, body = parse_front_matter(raw)
-    cleaned = clean_markdown(body)
-    if not cleaned:
+    sections = _SECTION_SPLITTER.split_text(clean_markdown(body))
+    rel_path = path.relative_to(kb_root).as_posix()
+    metadata = {
+        "source": path.name,
+        "doc_type": _doc_type(rel_path, front_matter),
+        "title": front_matter.get("title") or _first_h1(sections) or path.stem.replace("-", " "),
+        "path": rel_path,
+    }
+    chunks = [chunk for section in sections for chunk in _chunk_section(section, metadata)]
+    if not chunks:
         logger.warning("Skipping empty file %s", path)
         return None
-    chunks = build_chunks(
-        cleaned,
-        source=path.name,
-        doc_type=_doc_type(rel_path, front_matter),
-        title=front_matter.get("title") or first_h1(cleaned) or path.stem.replace("-", " "),
-    )
-    if not chunks:
-        logger.warning("Skipping file %s: no content left after cleaning", path)
-        return None
     return chunks
+
+
+def _chunk_section(section: Document, metadata: dict[str, str]) -> list[Document]:
+    """The overlapping chunks of one section, each prefixed with ``<title> - <section>``."""
+    title = metadata["title"]
+    name = _deepest_heading(section) or title
+    prefix = f"{title}\n" if name == title else f"{title} - {name}\n"
+    size = config.CHUNK_MAX_CHARS - len(prefix)
+    # A long title leaves little room: the overlap must stay below the chunk size.
+    splitter = RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=min(config.CHUNK_OVERLAP_CHARS, size // 2))
+    return [
+        Document(page_content=prefix + piece, metadata={**metadata, "section": name})
+        for piece in splitter.split_text(section.page_content)
+    ]
+
+
+def _deepest_heading(section: Document) -> str | None:
+    """The innermost heading the section sits under, if any."""
+    for _, key in reversed(_HEADING_LEVELS):
+        if section.metadata.get(key):
+            return str(section.metadata[key])
+    return None
+
+
+def _first_h1(sections: list[Document]) -> str | None:
+    return next((str(section.metadata["h1"]) for section in sections if section.metadata.get("h1")), None)
 
 
 def _doc_type(rel_path: str, front_matter: dict[str, str]) -> str:

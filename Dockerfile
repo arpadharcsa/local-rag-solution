@@ -60,8 +60,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY packages/ui/ packages/ui/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package govassist-ui
-COPY .streamlit/ /streamlit-config/
-RUN chmod -R u=rwX,go=rX /opt/venv /streamlit-config
+RUN chmod -R u=rwX,go=rX /opt/venv
 
 # ── Runtime: the environment only, as a non-root user ────────────────────────────────
 FROM ${PYTHON_IMAGE} AS runtime
@@ -79,7 +78,7 @@ ENV HF_HOME=/opt/hf-cache \
     ANONYMIZED_TELEMETRY=False \
     GOVASSIST_KB_DIR=/app/data/kb \
     GOVASSIST_CHROMA_DIR=/app/.chroma \
-    OLLAMA_BASE_URL=http://ollama:11434
+    GOVASSIST_OLLAMA_BASE_URL=http://ollama:11434
 COPY --from=build-backend /opt/venv /opt/venv
 COPY --from=build-backend /opt/hf-cache /opt/hf-cache
 # The only folder the backend writes to. Created owned by the runtime user, so the named
@@ -105,8 +104,6 @@ FROM runtime AS ui
 ENV STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
     GOVASSIST_API_URL=http://api:8000
 COPY --from=build-ui /opt/venv /opt/venv
-# streamlit run reads the theme from ./.streamlit/config.toml
-COPY --from=build-ui /streamlit-config/ /app/.streamlit/
 USER app
 EXPOSE 8501
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \

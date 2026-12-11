@@ -65,8 +65,6 @@ ignore = [
 # Tests are named for the behaviour they check and their fakes are typed by use: no
 # docstring or annotation rules there.
 "tests/**" = ["B011", "D", "ANN"]
-"packages/ui/src/govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
-"tests/unit/ui/test_theme.py" = ["E501"]           # embedded design-token JSON
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -96,7 +94,7 @@ disallow_untyped_defs = true   # CLAUDE.md: type hints on every function
 [[tool.mypy.overrides]]
 # Third-party packages without type information: only these are exempt, so a mistyped
 # import elsewhere still fails.
-module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.*", "pandas.*"]
+module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

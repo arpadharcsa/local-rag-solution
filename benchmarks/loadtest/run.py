@@ -329,7 +329,7 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
     """Run the load test and write the report; ``run_fn`` replaces the workflow in tests."""
     args = parse_args(argv)
     # The Ollama client's own request timeout, so an abandoned call ends too.
-    os.environ.setdefault("LLM_REQUEST_TIMEOUT", str(args.timeout))
+    os.environ.setdefault("GOVASSIST_LLM_REQUEST_TIMEOUT", str(args.timeout))
     questions = [item["question"] for item in load_questions(args.questions)]
     queries = sample_queries(questions, args.queries, args.seed)
     model = _llm_model()

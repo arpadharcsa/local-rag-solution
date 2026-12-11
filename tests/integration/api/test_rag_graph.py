@@ -1,5 +1,6 @@
 """USR-001-02: standalone RAG subgraph (retrieve -> grade -> bounded rewrite)."""
 
+import json
 import subprocess
 import sys
 
@@ -20,6 +21,16 @@ def _names(result):
     return [s["name"] for s in result["steps"]]
 
 
+def _verdict(yes):
+    """The raw ``grade`` answer: the JSON string ``"yes"`` or ``"no"``."""
+    return json.dumps("yes" if yes else "no")
+
+
+def _verdicts(*verdicts):
+    """The raw ``grade_batch`` answer: a JSON list."""
+    return json.dumps(list(verdicts))
+
+
 class KeywordGrader(DummyLLM):
     """Grades a chunk relevant only when its prompt contains ``keyword`` (never, without one)."""
 
@@ -28,7 +39,7 @@ class KeywordGrader(DummyLLM):
 
     def _complete(self, prompt_kind, prompt):
         if prompt_kind == "grade":
-            return "yes" if self.keyword and self.keyword in prompt else "no"
+            return _verdict(bool(self.keyword and self.keyword in prompt))
         return super()._complete(prompt_kind, prompt)
 
 
@@ -37,8 +48,8 @@ def grade_by_keyword(monkeypatch):
     """The LLM grades every chunk, one call each (no distance gate), with a :class:`KeywordGrader`."""
     import govassist.api.rag.graph as g
 
-    monkeypatch.setenv("GRADE_MAX_DISTANCE", "off")
-    monkeypatch.setenv("GRADE_MODE", "per_chunk")
+    monkeypatch.setenv("GOVASSIST_GRADE_MAX_DISTANCE", "off")
+    monkeypatch.setenv("GOVASSIST_GRADE_MODE", "per_chunk")
 
     def use(keyword=None):
         monkeypatch.setattr(g, "get_llm", lambda: KeywordGrader(keyword))
@@ -77,20 +88,11 @@ def test_grading_keeps_only_chunks_within_the_distance_gate(rag):
 def test_the_llm_grades_each_chunk_near_the_question(monkeypatch, rag):
     import govassist.api.rag.graph as g
 
-    class FakeLLM:
-        model = "fake"
-
-        def __init__(self):
-            self.kinds = []
-
-        def invoke(self, kind, prompt):
-            self.kinds.append(kind)
-            return "yes, relevant" if "(data-residency-policy.md" in prompt else "no"
-
-    fake = FakeLLM()
+    monkeypatch.setenv("GOVASSIST_GRADE_MODE", "per_chunk")
+    fake = FakeLLM(grade=lambda p: _verdict("(data-residency-policy.md" in p))
     monkeypatch.setattr(g, "get_llm", lambda: fake)
     result = rag.invoke({"question": COVERED})
-    assert fake.kinds.count("grade") == 4
+    assert fake.calls.count("grade") == 4
     assert 1 <= len(result["documents"]) < 4
     assert result["no_relevant_sources"] is False
 
@@ -147,7 +149,7 @@ def test_loop_is_bounded_even_if_everything_is_graded_irrelevant(monkeypatch, ra
 
     monkeypatch.setattr(g, "search", always_far)
     result = rag.invoke({"question": "anything"})
-    assert len(calls) == 1 + config.MAX_REWRITES == 3
+    assert len(calls) == 1 + config.get_settings().max_rewrites == 3
     assert result["rewrites_used"] == 2 and result["no_relevant_sources"] is True
 
 
@@ -219,8 +221,8 @@ def test_grading_measures_the_distance_to_the_question(monkeypatch, rag):
 
 
 # ---- batch grading (load-test optimisation): one LLM call grades all chunks -----------
-class FakeLLM:
-    """LLM stand-in: ``answers[kind]`` is a function of the prompt."""
+class FakeLLM(DummyLLM):
+    """LLM stand-in: ``answers[kind]`` is a function of the prompt that returns the raw answer."""
 
     model = "fake"
 
@@ -228,7 +230,7 @@ class FakeLLM:
         self.answers = answers
         self.calls = []
 
-    def invoke(self, kind, prompt):
+    def _complete(self, kind, prompt):
         self.calls.append(kind)
         return self.answers[kind](prompt)
 
@@ -241,7 +243,7 @@ def _graded_with(monkeypatch, rag, fake):
 
 
 def test_batch_mode_grades_every_chunk_in_one_call(monkeypatch, rag):
-    fake = FakeLLM(grade_batch=lambda p: 'Here you go: ["yes", "no", "yes", "no"]')
+    fake = FakeLLM(grade_batch=lambda p: _verdicts("yes", "no", "yes", "no"))
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls == ["grade_batch"]
     assert len(result["documents"]) == 2
@@ -249,7 +251,7 @@ def test_batch_mode_grades_every_chunk_in_one_call(monkeypatch, rag):
 
 
 def test_an_unusable_batch_answer_falls_back_to_one_call_per_chunk(monkeypatch, rag):
-    fake = FakeLLM(grade_batch=lambda p: '["yes", "no"]', grade=lambda p: "yes")  # 2 verdicts for 4 chunks
+    fake = FakeLLM(grade_batch=lambda p: _verdicts("yes", "no"), grade=lambda p: _verdict(True))  # 2 for 4 chunks
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls == ["grade_batch"] + ["grade"] * 4
     assert len(result["documents"]) == 4
@@ -257,8 +259,8 @@ def test_an_unusable_batch_answer_falls_back_to_one_call_per_chunk(monkeypatch, 
 
 
 def test_per_chunk_mode_is_the_old_behaviour(monkeypatch, rag):
-    monkeypatch.setenv("GRADE_MODE", "per_chunk")
-    fake = FakeLLM(grade=lambda p: "no" if "Chunk (adr-012" in p else "yes")
+    monkeypatch.setenv("GOVASSIST_GRADE_MODE", "per_chunk")
+    fake = FakeLLM(grade=lambda p: _verdict("Chunk (adr-012" not in p))
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls == ["grade"] * 4
     assert all(d["metadata"]["source"] != "adr-012-eu-hosting-default.md" for d in result["documents"])
@@ -266,7 +268,7 @@ def test_per_chunk_mode_is_the_old_behaviour(monkeypatch, rag):
 
 def test_batch_prompt_numbers_the_chunks_and_names_their_source(monkeypatch, rag):
     prompts = []
-    fake = FakeLLM(grade_batch=lambda p: prompts.append(p) or '["yes", "yes", "yes", "yes"]')
+    fake = FakeLLM(grade_batch=lambda p: prompts.append(p) or _verdicts(*["yes"] * 4))
     _graded_with(monkeypatch, rag, fake)
     assert prompts[0].startswith(f"Question: {COVERED}")
     assert "Chunk 1 (data-residency-policy.md - " in prompts[0] and "Chunk 4 (" in prompts[0]
@@ -274,7 +276,7 @@ def test_batch_prompt_numbers_the_chunks_and_names_their_source(monkeypatch, rag
 
 
 def test_max_rewrites_switch_bounds_the_loop(monkeypatch, rag):
-    monkeypatch.setenv("MAX_REWRITES", "0")
+    monkeypatch.setenv("GOVASSIST_MAX_REWRITES", "0")
     result = rag.invoke({"question": OFF_TOPIC})
     assert _names(result) == ["retrieve", "grade_documents"] and result["rewrites_used"] == 0
 
@@ -284,10 +286,10 @@ OFF_TOPIC = "Who won the 2022 FIFA World Cup?"
 
 
 def test_chunks_far_from_the_question_are_rejected_without_an_llm_call(monkeypatch, rag):
-    monkeypatch.delenv("GRADE_MAX_DISTANCE")  # the production default
+    monkeypatch.delenv("GOVASSIST_GRADE_MAX_DISTANCE")  # the production default
     fake = FakeLLM(
-        grade_batch=lambda p: "[" + ", ".join(['"yes"'] * p.count("\nChunk ")) + "]",
-        grade=lambda p: "yes",
+        grade_batch=lambda p: _verdicts(*["yes"] * p.count("\nChunk ")),
+        grade=lambda p: _verdict(True),
         rewrite=lambda p: "football world cup winner 2022",
     )
     import govassist.api.rag.graph as g
@@ -306,9 +308,9 @@ def test_only_the_near_chunks_go_to_the_llm(monkeypatch, rag):
 
     distances = [d["distance"] for d in search(COVERED)]
     cap = sorted(distances)[1] + 1e-6  # exactly two chunks within the cap
-    monkeypatch.setenv("GRADE_MAX_DISTANCE", str(cap))
+    monkeypatch.setenv("GOVASSIST_GRADE_MAX_DISTANCE", str(cap))
     prompts = []
-    fake = FakeLLM(grade_batch=lambda p: prompts.append(p) or '["yes", "yes"]')
+    fake = FakeLLM(grade_batch=lambda p: prompts.append(p) or _verdicts("yes", "yes"))
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls == ["grade_batch"]
     assert prompts[0].count("\n\nChunk ") == 2
@@ -318,8 +320,8 @@ def test_only_the_near_chunks_go_to_the_llm(monkeypatch, rag):
 
 
 def test_gate_off_sends_every_chunk_to_the_llm(monkeypatch, rag):
-    monkeypatch.setenv("GRADE_MAX_DISTANCE", "off")
-    fake = FakeLLM(grade_batch=lambda p: '["no", "no", "no", "no"]', rewrite=lambda p: "x")
+    monkeypatch.setenv("GOVASSIST_GRADE_MAX_DISTANCE", "off")
+    fake = FakeLLM(grade_batch=lambda p: _verdicts(*["no"] * 4), rewrite=lambda p: "x")
     import govassist.api.rag.graph as g
 
     monkeypatch.setattr(g, "get_llm", lambda: fake)
@@ -329,8 +331,8 @@ def test_gate_off_sends_every_chunk_to_the_llm(monkeypatch, rag):
 
 def test_near_but_rejected_chunks_still_get_rewrites(monkeypatch, rag):
     fake = FakeLLM(
-        grade_batch=lambda p: "[" + ", ".join(['"no"'] * p.count("\n\nChunk ")) + "]",
-        grade=lambda p: "no",
+        grade_batch=lambda p: _verdicts(*["no"] * p.count("\n\nChunk ")),
+        grade=lambda p: _verdict(False),
         rewrite=lambda p: "data residency regions",
     )
     result = _graded_with(monkeypatch, rag, fake)

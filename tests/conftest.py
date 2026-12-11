@@ -11,14 +11,24 @@ from tests.support.helpers import KB_DIR
 
 
 @pytest.fixture(autouse=True)
+def _no_dotenv(monkeypatch):
+    """A developer's own ``.env`` must not change what the tests see."""
+    from govassist.core import config
+    from govassist.ui import client
+
+    monkeypatch.setitem(config.Settings.model_config, "env_file", None)
+    monkeypatch.setitem(client.UiSettings.model_config, "env_file", None)
+
+
+@pytest.fixture(autouse=True)
 def _dummy_llm(monkeypatch):
     """``get_llm()`` serves the dummy instead of connecting to Ollama."""
     from govassist.api import llm
 
     monkeypatch.setattr(llm, "_connect", lambda model, base_url: DummyLLM())
     # The dummy says "yes" to every chunk: the distance gate decides relevance instead.
-    monkeypatch.setenv("GRADE_MAX_DISTANCE", DUMMY_RELEVANCE_MAX_DISTANCE)
-    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.setenv("GOVASSIST_GRADE_MAX_DISTANCE", DUMMY_RELEVANCE_MAX_DISTANCE)
+    monkeypatch.delenv("GOVASSIST_OLLAMA_BASE_URL", raising=False)
     llm.reset_llm_cache()
     yield
     llm.reset_llm_cache()

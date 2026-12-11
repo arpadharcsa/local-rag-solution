@@ -1,11 +1,11 @@
 """Streamlit chat page ``EPIC-002-ChatPage`` (USR-002-03): ``streamlit run packages/ui/src/govassist/ui/app.py``.
 
-One page: a sidebar (brand, LLM status card, example questions) and a main column (hero
-band, chat history, chat input). For each question the page consumes the backend's
-``POST /ask/stream`` (:mod:`govassist.ui.client`, the same events as ``workflow.stream()``)
-and shows, in one assistant message: the "Agent steps" panel
-filled live, the answer, the compliance card and the sources row. Errors end the turn
-with an error card; the page stays usable. History lives in ``st.session_state`` only.
+One page in Streamlit's default design: a sidebar (LLM status, example questions) and a
+chat column. For each question the page consumes the backend's ``POST /ask/stream``
+(:mod:`govassist.ui.client`, the same events as ``workflow.stream()``) and shows, in one
+assistant message: the "Agent steps" panel filled live, the answer, the compliance check
+and the sources. Errors end the turn with an error message; the page stays usable.
+History lives in ``st.session_state`` only.
 
 A question is handled in its own script run: submitting stores it as ``pending`` and
 reruns, so the chat input is shown disabled ("Agent is working…") while the agent works;
@@ -16,18 +16,13 @@ from __future__ import annotations
 
 import logging
 import time
-from html import escape
 from typing import Any, Literal
 
-import pandas as pd
 import streamlit as st
-from pandas.io.formats.style import Styler
 from streamlit.delta_generator import DeltaGenerator
 
 from govassist.ui import client as api
-from govassist.ui.components import callout, source_chip, verdict_badge
-from govassist.ui.theme import SEMANTIC, TEXT, inject_css
-from govassist.ui.timeline import row_html, step_rows
+from govassist.ui.timeline import row_markdown, step_rows
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +36,10 @@ EXAMPLES = [
     "Check compliance: public data, eu-west, self-hosted model.",
     "What is our runbook when an LLM leaks PII, and which policy does it break?",
 ]
+SUBTITLE = (
+    "Ask across ADRs, runbooks and policies. "
+    "Every answer shows the agent's steps, its sources and a compliance verdict."
+)
 INPUT_PLACEHOLDER = "Ask about ADRs, runbooks, security or AI policies…"
 WORKING_PLACEHOLDER = "Agent is working…"
 ERROR_HINT = "Check that Ollama is running and the model is pulled, then try again."
@@ -74,13 +73,13 @@ def _run_question(question: str, status: DeltaGenerator) -> dict[str, Any]:
                 _merge(acc, update or {})
                 for row in step_rows(node, update or {}):
                     turn["rows"].append(row)
-                    status.markdown(row_html(row), unsafe_allow_html=True)
+                    status.markdown(row_markdown(row))
         if not str(acc.get("answer") or "").strip():
             turn["error"] = {"kind": "empty"}
     except api.ApiStreamError as exc:  # the workflow failed on the backend
         logger.warning("workflow failed for question %r: %s", question, exc)
         turn["error"] = {"kind": "exception", "message": str(exc), "stopped_at": exc.failed_node}
-    except Exception as exc:  # API unreachable, stream cut: an error card too
+    except Exception as exc:  # API unreachable, stream cut: an error message too
         logger.exception("no answer from the API for question %r", question)
         turn["error"] = {"kind": "api", "message": str(exc), "stopped_at": "API"}
     turn["elapsed"] = time.perf_counter() - start
@@ -100,70 +99,33 @@ def _status_label(turn: dict[str, Any]) -> tuple[str, StatusState]:
 
 
 # --------------------------------------------------------------------------- renderers
-def _render_answer(answer: str) -> None:
-    text: list[str] = []
-
-    def flush() -> None:
-        if "".join(text).strip():
-            st.markdown("\n".join(text))
-        text.clear()
-
-    for line in answer.splitlines():
-        if line.strip().startswith("Could not answer"):
-            flush()
-            st.markdown(callout("warning", line.strip()), unsafe_allow_html=True)
-        else:
-            text.append(line)
-    flush()
-
-
-def _rule_table(results: list[dict[str, Any]]) -> Styler:
-    df = pd.DataFrame(
-        [
-            {
-                "Rule": r["rule_id"],
-                "Result": "✓ Pass" if r["passed"] else "✕ Fail",
-                "Explanation": r["explanation"],
-                "Source": r["source"],
-            }
-            for r in results
-        ],
-        columns=["Rule", "Result", "Explanation", "Source"],
-    )
-    failed_row = f"background-color: {SEMANTIC['dangerSubtle']}; color: {TEXT['onDangerSubtle']}"
-    return df.style.apply(lambda row: [failed_row if row["Result"].endswith("Fail") else ""] * len(row), axis=1)
-
-
 def _render_compliance(params: dict[str, str], result: dict[str, Any]) -> None:
-    chips = " ".join(f"<code>{escape(k)}: {escape(v)}</code>" for k, v in params.items())
     with st.container(border=True):
         if "error" in result:
-            st.markdown(
-                f'<span class="ga-icon" aria-hidden="true">🛡</span> <strong>Compliance check</strong> {chips}',
-                unsafe_allow_html=True,
-            )
             parameter = result.get("parameter", "a parameter")
             allowed = ", ".join(result.get("allowed_values") or [])
-            st.markdown(
-                callout("info", f"Compliance check skipped: could not determine {parameter}. Allowed: {allowed}."),
-                unsafe_allow_html=True,
-            )
+            st.info(f"Compliance check skipped: could not determine {parameter}. Allowed: {allowed}.")
             return
-        st.markdown(
-            f'<span class="ga-icon" aria-hidden="true">🛡</span> <strong>Compliance check</strong> '
-            f"{verdict_badge(result['status'])} {chips}",
-            unsafe_allow_html=True,
-        )
-        st.dataframe(_rule_table(result.get("results") or []), hide_index=True, width="stretch")
+        st.markdown(f"**Compliance check: {result['status'].upper()}**")
+        st.markdown(" ".join(f"`{key}: {value}`" for key, value in params.items()))
+        rules = [
+            {
+                "Rule": rule["rule_id"],
+                "Result": "Pass" if rule["passed"] else "Fail",
+                "Explanation": rule["explanation"],
+                "Source": rule["source"],
+            }
+            for rule in result.get("results") or []
+        ]
+        st.dataframe(rules, hide_index=True)
 
 
 def _render_sources(sources: list[dict[str, Any]]) -> None:
-    st.markdown(f"### Sources ({len(sources)})")
+    st.subheader(f"Sources ({len(sources)})")
     if not sources:
         st.caption("No sources were found for this question.")
         return
-    chips = "".join(source_chip(s["source"], s["section"], s["doc_type"]) for s in sources)
-    st.markdown(f"<div>{chips}</div>", unsafe_allow_html=True)
+    st.markdown("\n".join(f"- {s['doc_type']}: `{s['source']}` ({s['section']})" for s in sources))
 
 
 def _render_error(error: dict[str, Any]) -> None:
@@ -176,11 +138,11 @@ def _render_error(error: dict[str, Any]) -> None:
 
 
 def _render_result(turn: dict[str, Any]) -> None:
-    """Answer, compliance card (answer first: the verdict is the demo's last beat), sources."""
+    """Answer, compliance check (answer first: the verdict is the demo's last beat), sources."""
     if turn.get("error"):
         _render_error(turn["error"])
         return
-    _render_answer(turn["answer"])
+    st.markdown(turn["answer"])
     if turn.get("compliance_params") and turn.get("compliance_result"):
         _render_compliance(turn["compliance_params"], turn["compliance_result"])
     _render_sources(turn.get("sources") or [])
@@ -190,31 +152,20 @@ def _render_turn(turn: dict[str, Any]) -> None:
     label, state = _status_label(turn)
     with st.status(label, state=state, expanded=False):
         for row in turn["rows"]:
-            st.markdown(row_html(row), unsafe_allow_html=True)
+            st.markdown(row_markdown(row))
     _render_result(turn)
 
 
 # ---------------------------------------------------------------------- page sections
-def _pill(text: str) -> str:
-    return f'<span class="ga-demo-pill">{escape(text)}</span>'
-
-
-def _mode_card(llm_status: dict[str, Any] | None) -> str:
+def _render_llm_status(llm_status: dict[str, Any] | None) -> None:
     """The LLM the backend uses (``GET /llm``); ``None``: the backend is unreachable."""
     if llm_status is None:
-        return f'<div class="ga-mode-card">{_dot("danger")} LLM: unknown{callout("danger", API_DOWN)}</div>'
-    if llm_status.get("available"):
-        model = llm_status.get("model") or "local model"
-        return f'<div class="ga-mode-card">{_dot("success")} LLM: local <code>{escape(model)}</code></div>'
-    reason = llm_status.get("error") or "the local model is not ready"
-    return (
-        f'<div class="ga-mode-card">{_dot("danger")} LLM: unavailable{callout("danger", f"{reason} {LLM_DOWN}")}</div>'
-    )
-
-
-def _dot(kind: str) -> str:
-    """A status dot next to a word (the word carries the meaning, the colour repeats it)."""
-    return f'<span class="ga-dot ga-dot--{kind}" aria-hidden="true">●</span>'
+        st.error(f"LLM: unknown. {API_DOWN}")
+    elif llm_status.get("available"):
+        st.success(f"LLM: local `{llm_status.get('model') or 'local model'}`")
+    else:
+        reason = llm_status.get("error") or "the local model is not ready"
+        st.error(f"LLM: unavailable. {reason} {LLM_DOWN}")
 
 
 def _submit(question: str) -> None:
@@ -224,56 +175,19 @@ def _submit(question: str) -> None:
 
 def _sidebar(llm_status: dict[str, Any] | None) -> None:
     with st.sidebar:
-        st.markdown(
-            '<div class="ga-brand"><span class="ga-icon" aria-hidden="true">🛡</span> '
-            '<strong class="ga-brand__name">GovAssist</strong></div>'
-            '<div class="ga-brand__tagline">Engineering &amp; AI governance, answered with receipts</div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(_mode_card(llm_status), unsafe_allow_html=True)
-        st.markdown("**Try an example**")
+        _render_llm_status(llm_status)
+        st.subheader("Try an example")
         busy = bool(st.session_state.pending)
         for i, question in enumerate(EXAMPLES):
-            if i == 0:
-                st.markdown(_pill("Demo"), unsafe_allow_html=True)
             if st.button(question, key=f"example-{i}", width="stretch", disabled=busy):
                 _submit(question)
-        st.caption("Single-user PoC · local only · $0")
-
-
-def _hero(slim: bool) -> None:
-    if slim:
-        st.markdown(
-            '<div class="ga-hero ga-hero--slim">'
-            '<p class="ga-hero__subtitle">'
-            "<strong>GovAssist</strong> · Ask across ADRs, runbooks and policies</p></div>",
-            unsafe_allow_html=True,
-        )
-        return
-    pills = "".join(
-        f'<span class="ga-hero__pill">{p}</span>'
-        for p in ("6-node workflow", "RAG subgraph", "Deterministic compliance tool")
-    )
-    st.markdown(
-        '<div class="ga-hero"><h1 class="ga-hero__title">Ask across ADRs, runbooks and policies</h1>'
-        '<p class="ga-hero__subtitle">Every answer shows the agent\'s steps, its sources and a '
-        f"compliance verdict</p>{pills}</div>",
-        unsafe_allow_html=True,
-    )
-
-
-def _welcome_cards() -> None:
-    for i, (column, question) in enumerate(zip(st.columns(3), EXAMPLES[:3], strict=True)):
-        with column:
-            if st.button(question, key=f"welcome-{i}", width="stretch"):
-                _submit(question)
+        st.caption("Single-user PoC · local only")
 
 
 # ------------------------------------------------------------------------------- page
 def main() -> None:
     """Render the page for one Streamlit script run."""
-    st.set_page_config(page_title="GovAssist", page_icon="🛡", layout="wide")
-    inject_css()
+    st.set_page_config(page_title="GovAssist", layout="wide")
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending", None)
 
@@ -282,9 +196,8 @@ def main() -> None:
     messages = st.session_state.messages
 
     _sidebar(llm_status)
-    _hero(slim=bool(messages or pending))
-    if not messages and not pending:
-        _welcome_cards()
+    st.title("GovAssist")
+    st.caption(SUBTITLE)
 
     for message in messages:
         with st.chat_message(message["role"]):

@@ -16,3 +16,14 @@ def test_front_matter_is_parsed_and_removed():
     meta, body = markdown.parse_front_matter("---\ntitle: X\ndoc_type: adr\n---\n# H\ntext")
     assert meta == {"title": "X", "doc_type": "adr"}
     assert body.startswith("# H")
+
+
+def test_front_matter_that_is_not_a_mapping_is_ignored_and_removed():
+    meta, body = markdown.parse_front_matter("---\n- just\n- a list\n---\n# H\ntext")
+    assert meta == {}
+    assert body.startswith("# H")
+
+
+def test_invalid_yaml_front_matter_is_ignored():
+    meta, _ = markdown.parse_front_matter("---\ntitle: [unclosed\n---\n# H\ntext")
+    assert meta == {}

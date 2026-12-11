@@ -1,8 +1,6 @@
 """``govassist-ui`` / ``python -m govassist.ui``: ``streamlit run`` on the installed page.
 
-Extra arguments go to Streamlit, e.g. ``govassist-ui --server.port 8501``. Run it from the
-folder holding ``.streamlit/config.toml`` (the theme), as ``streamlit run`` reads it from
-the working directory.
+Extra arguments go to Streamlit, e.g. ``govassist-ui --server.port 8501``.
 """
 
 import sys

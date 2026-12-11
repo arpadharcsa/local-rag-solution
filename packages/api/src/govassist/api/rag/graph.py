@@ -6,10 +6,10 @@
 
 Input is ``{question}`` (plus an optional first search ``query``); the output has
 exactly the four keys of :class:`govassist.api.rag.state.RagOutput`. Grading: a chunk
-farther than ``GRADE_MAX_DISTANCE`` from the question is irrelevant without an LLM call;
+farther than ``GOVASSIST_GRADE_MAX_DISTANCE`` from the question is irrelevant without an LLM call;
 the LLM answers yes/no for the rest. A chunk is graded against the *question*, never
 against a rewritten or broadened search query: a query that drifts towards generic
-governance wording must not make an off-topic chunk "relevant". At most ``config.max_rewrites()`` (default 2) rewrites
+governance wording must not make an off-topic chunk "relevant". At most ``GOVASSIST_MAX_REWRITES`` (default 2) rewrites
 happen, so the loop always terminates. When nothing is relevant the result is
 ``documents == []`` with ``no_relevant_sources == True``.
 
@@ -21,19 +21,24 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from typing import Literal
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from pydantic import RootModel
 
 from govassist.core import config
 from govassist.core.store import IndexNotBuiltError, RetrievedChunk, embed, search
 from govassist.core.timing import timed
 
-from ..llm import BaseLLM, get_llm
-from ..llm_output import first_json_value, is_yes
+from ..llm import BaseLLM, Verdict, get_llm
 from .state import RagInput, RagOutput, RagState
 
 logger = logging.getLogger(__name__)
+
+
+class Verdicts(RootModel[list[Literal["yes", "no"]]]):
+    """The ``grade_batch`` answer: a JSON list of one yes/no per chunk, in chunk order."""
 
 
 @timed("retrieval")
@@ -68,48 +73,34 @@ def _grade_batch_prompt(question: str, docs: list[RetrievedChunk]) -> str:
     return "\n\n".join(parts)
 
 
-def _parse_verdicts(raw: str, n: int) -> list[bool] | None:
-    """``n`` yes/no verdicts from the model's JSON list, or None when it is not exactly that."""
-    items = first_json_value(raw, "[")
-    if not isinstance(items, list) or len(items) != n:
-        return None
-    verdicts = []
-    for item in items:
-        if isinstance(item, bool):
-            verdicts.append(item)
-        elif isinstance(item, str) and item.strip().lower() in ("yes", "no"):
-            verdicts.append(item.strip().lower() == "yes")
-        else:
-            return None
-    return verdicts
-
-
 def _llm_verdicts(llm: BaseLLM, question: str, docs: list[RetrievedChunk]) -> tuple[list[bool], str]:
     """LLM relevance verdicts for ``docs`` and how they were obtained (for the step log).
 
-    ``GRADE_MODE=batch`` (default) grades every chunk in one call; an answer that is not a
-    JSON list of exactly one yes/no per chunk falls back to one call per chunk.
+    ``GOVASSIST_GRADE_MODE=batch`` (default) grades every chunk in one call; an answer that does
+    not validate, or has not exactly one verdict per chunk, falls back to one call per chunk.
     """
-    if config.grade_mode() == "batch" and len(docs) > 1:
-        raw = llm.invoke("grade_batch", _grade_batch_prompt(question, docs))
-        verdicts = _parse_verdicts(raw, len(docs))
-        if verdicts is not None:
-            return verdicts, "1 batch call"
-        logger.warning("Batch grading answer unusable (%r): grading chunk by chunk", raw[:80])
+    if config.get_settings().grade_mode == "batch" and len(docs) > 1:
+        try:
+            batch = llm.invoke_structured("grade_batch", _grade_batch_prompt(question, docs), Verdicts).root
+        except ValueError as exc:  # pydantic ValidationError and LangChain OutputParserException
+            batch = []
+            logger.warning("Batch grading answer invalid (%s): grading chunk by chunk", exc)
+        if len(batch) == len(docs):
+            return [verdict == "yes" for verdict in batch], "1 batch call"
         how = "batch answer unusable, 1 call per chunk"
     else:
         how = "1 call per chunk"
-    verdicts = [is_yes(llm.invoke("grade", _grade_prompt(question, d))) for d in docs]
+    verdicts = [llm.invoke_structured("grade", _grade_prompt(question, d), Verdict).yes for d in docs]
     return verdicts, how
 
 
 def _gated_llm_verdicts(llm: BaseLLM, state: RagState, docs: list[RetrievedChunk]) -> tuple[list[bool], str, bool]:
-    """LLM verdicts for the chunks within ``GRADE_MAX_DISTANCE`` of the question.
+    """LLM verdicts for the chunks within ``GOVASSIST_GRADE_MAX_DISTANCE`` of the question.
 
     The rest are irrelevant without an LLM call (and when none is near, no call is made at
     all). The third value is True when no chunk is near the question at all.
     """
-    cap = config.llm_grade_max_distance()
+    cap = config.get_settings().grade_max_distance
     if cap is None:
         return (*_llm_verdicts(llm, state["question"], docs), False)
     near = [i for i, d in enumerate(_distances_to_question(state, docs)) if d <= cap]
@@ -151,10 +142,11 @@ def rewrite_query(state: RagState) -> RagState:
     """Ask the LLM for a better search query."""
     new_query = get_llm().invoke("rewrite", state.get("query") or state["question"]).strip()
     used = state.get("rewrites_used", 0) + 1
+    limit = config.get_settings().max_rewrites
     return {
         "query": new_query,
         "rewrites_used": used,
-        "steps": [{"name": "rewrite_query", "detail": f"rewrite {used}/{config.max_rewrites()}: {new_query!r}"}],
+        "steps": [{"name": "rewrite_query", "detail": f"rewrite {used}/{limit}: {new_query!r}"}],
     }
 
 
@@ -164,7 +156,7 @@ def route_after_grading(state: RagState) -> str:
     # query does not change that (llama3.2:3b spent 16 rewrites on a Kubernetes question).
     if state.get("graded") or state.get("nothing_near"):
         return "finish"
-    if state.get("rewrites_used", 0) < config.max_rewrites():
+    if state.get("rewrites_used", 0) < config.get_settings().max_rewrites:
         return "rewrite_query"
     return "finish"
 

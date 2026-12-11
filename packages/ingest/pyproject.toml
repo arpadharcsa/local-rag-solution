@@ -5,7 +5,11 @@ description = "Knowledge-base ingestion pipeline: load, clean, chunk, embed, ind
 requires-python = ">=3.13"
 dependencies = [
     "govassist-core",
+    "greenlet==3.5.6",
+    "langchain-classic==1.1.0",
+    "langchain-text-splitters==1.2.0",
     "pypdf==7.3.1",
+    "pyyaml==6.0.4",
 ]
 
 [tool.uv.sources]

@@ -53,4 +53,4 @@ class RagState(TypedDict, total=False):
     rewrites_used: int
     steps: Annotated[list[RagStep], operator.add]
     no_relevant_sources: bool
-    nothing_near: bool  # every chunk was over GRADE_MAX_DISTANCE (no rewrite then)
+    nothing_near: bool  # every chunk was over GOVASSIST_GRADE_MAX_DISTANCE (no rewrite then)

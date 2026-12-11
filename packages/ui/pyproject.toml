@@ -5,8 +5,8 @@ description = "Streamlit frontend: talks to the backend (govassist-api) over HTT
 requires-python = ">=3.13"
 dependencies = [
     "streamlit==1.68.0",
-    "pandas==3.1.2",
     "httpx==0.29.0",
+    "pydantic-settings==2.16.4",
 ]
 
 [project.scripts]

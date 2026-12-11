@@ -1,19 +1,19 @@
 """HTTP client for the backend (:mod:`govassist.api.server`). The frontend imports no backend code.
 
-``GOVASSIST_API_URL`` is the backend's base URL, default ``http://localhost:8000``.
+``GOVASSIST_API_URL`` (environment or ``.env``) is the backend's base URL, default ``http://localhost:8000``.
 """
 
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_API_URL = "http://localhost:8000"
-# A node can wait on one LLM completion (LLM_REQUEST_TIMEOUT, default 120 s) and retries:
+# A node can wait on one LLM completion (GOVASSIST_LLM_REQUEST_TIMEOUT, default 120 s) and retries:
 # no read timeout between two stream lines, a short one to connect.
 TIMEOUT = httpx.Timeout(10.0, read=None)
 _INT_KEYED = ("results", "attempts")  # sub-task index -> value; JSON made the keys strings
@@ -32,9 +32,22 @@ class ApiStreamError(RuntimeError):
         self.failed_node = failed_node
 
 
+class UiSettings(BaseSettings):
+    """The frontend's settings; each field ``x`` is read from ``GOVASSIST_X`` or ``.env``."""
+
+    model_config = SettingsConfigDict(env_prefix="GOVASSIST_", env_file=".env", env_ignore_empty=True, extra="ignore")
+
+    api_url: str = Field(default="http://localhost:8000", description="The backend's base URL.")
+
+    @field_validator("api_url")
+    @classmethod
+    def _no_trailing_slash(cls, value: str) -> str:
+        return value.strip().rstrip("/")
+
+
 def api_url() -> str:
     """The backend's base URL (``GOVASSIST_API_URL``) without a trailing slash."""
-    return (os.environ.get("GOVASSIST_API_URL") or DEFAULT_API_URL).rstrip("/")
+    return UiSettings().api_url
 
 
 def get_client() -> httpx.Client:

@@ -39,8 +39,8 @@ def _ask(at: AppTest, question: str) -> AppTest:
     return at
 
 
-def _html(node) -> str:
-    """Every markdown value under ``node`` (unsafe HTML included), joined."""
+def _text(node) -> str:
+    """Every markdown value under ``node``, joined in page order."""
     return "\n".join(m.value for m in node.markdown)
 
 
@@ -48,14 +48,18 @@ def _messages(at: AppTest, role: str):
     return [m for m in at.chat_message if m.name == role]
 
 
-def _rows(node) -> list[str]:
-    """The step-timeline rows (one ``ga-step`` block each) rendered under ``node``."""
-    return [m.value for m in node.markdown if 'class="ga-step ' in m.value]
+def _rows(status) -> list[str]:
+    """The step-timeline rows (one markdown block each) rendered in the steps panel."""
+    return [m.value for m in status.markdown]
 
 
-def _chips(node) -> int:
-    """Source chips (the outer ``ga-chip`` span, not its ``ga-chip__*`` parts)."""
-    return len(re.findall(r'class="ga-chip[ "]', _html(node)))
+def _step_name(row: str) -> str:
+    return re.match(r"\*\*(.+?)\*\*", row).group(1)
+
+
+def _source_lines(node) -> list[str]:
+    """The sources list items: ``- <doc_type>: `<file>` (<section>)``."""
+    return [line for line in _text(node).splitlines() if re.fullmatch(r"- [\w-]+: `[^`]+` \(.*\)", line)]
 
 
 def _chat_input_proto(at: AppTest):
@@ -91,52 +95,36 @@ def workflow_module(index_env):
 
 
 # ------------------------------------------------------------------------------ welcome
-def test_welcome_state_shows_hero_examples_and_an_enabled_input():
+def test_welcome_state_shows_title_and_an_enabled_input():
     at = _app()
 
-    main = _html(at.main)
-    assert "Ask across ADRs, runbooks and policies" in main
-    assert "Every answer shows the agent's steps, its sources and a compliance verdict" in main
-    for pill in ("6-node workflow", "RAG subgraph", "Deterministic compliance tool"):
-        assert pill in main
+    assert at.title[0].value == "GovAssist"
+    assert "Ask across ADRs, runbooks and policies" in at.caption[0].value
     assert not at.chat_message
-
-    # three welcome example cards mirror sidebar examples 1-3
-    sidebar_labels = [b.label for b in at.sidebar.button]
-    card_labels = [b.label for b in at.main.button if b.label in sidebar_labels]
-    assert card_labels == sidebar_labels[:3]
-
     proto = _chat_input_proto(at)
     assert proto.placeholder == INPUT_PLACEHOLDER
     assert not proto.disabled
 
 
-def test_sidebar_has_brand_mode_card_and_four_examples_demo_first():
+def test_sidebar_has_four_examples_demo_first():
     at = _app()
 
-    side = _html(at.sidebar)
-    assert "GovAssist" in side
-    assert "Engineering &amp; AI governance, answered with receipts" in side or (
-        "Engineering & AI governance, answered with receipts" in side
-    )
-    assert "Try an example" in side
+    assert at.sidebar.subheader[0].value == "Try an example"
     assert len(at.sidebar.button) == 4
     assert at.sidebar.button[0].label == DEMO_QUESTION
-    assert ">Demo<" in side  # the "Demo" pill marks the first example
 
 
 # ------------------------------------------------------------------------ LLM status
-def test_llm_card_shows_the_local_model_name():
+def test_llm_status_shows_the_local_model_name():
     at = _app()
 
-    side = _html(at.sidebar)
+    (status,) = at.sidebar.success
+    assert "LLM: local" in status.value
+    assert "llama3.2:3b" in status.value
+    assert not at.sidebar.error
 
-    assert "LLM: local" in side
-    assert "llama3.2:3b" in side
-    assert "LLM: unavailable" not in side
 
-
-def test_llm_card_shows_why_the_local_model_is_unavailable(monkeypatch):
+def test_llm_status_shows_why_the_local_model_is_unavailable(monkeypatch):
     from govassist.api import llm
 
     def unavailable(model, base_url):
@@ -145,11 +133,11 @@ def test_llm_card_shows_why_the_local_model_is_unavailable(monkeypatch):
     monkeypatch.setattr(llm, "_connect", unavailable)
     at = _app()
 
-    side = _html(at.sidebar)
-
-    assert "LLM: unavailable" in side
-    assert "Ollama is unreachable at http://localhost:11434 (refused)." in side
-    assert "Questions cannot be answered until the local model is ready." in side
+    (error,) = at.sidebar.error
+    assert "LLM: unavailable" in error.value
+    assert "Ollama is unreachable at http://localhost:11434 (refused)." in error.value
+    assert "Questions cannot be answered until the local model is ready." in error.value
+    assert not at.sidebar.success
 
 
 # ------------------------------------------------------------------- demo conversation
@@ -159,7 +147,7 @@ def test_demo_example_button_submits_the_demo_question(workflow_module):
     assert not at.exception, at.exception
 
     users = _messages(at, "user")
-    assert len(users) == 1 and DEMO_QUESTION in _html(users[0])
+    assert len(users) == 1 and DEMO_QUESTION in _text(users[0])
     assert len(_messages(at, "assistant")) == 1
 
 
@@ -176,7 +164,7 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     assert status.state == "complete"
     assert not status.proto.expanded
 
-    names = [re.search(r'class="ga-step__name">([^<]+)<', r).group(1) for r in rows]
+    names = [_step_name(r) for r in rows]
     assert names[0] == "Decompose"
     assert "split into 3 sub-tasks" in rows[0]
     assert names[1] == "Extract compliance parameters"
@@ -190,51 +178,52 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     research = [i for i, n in enumerate(names) if n.startswith("Research sub-task")]
     assert max(research) < names.index("Completeness check")  # all branches finish before the join
     for i in research:  # the RAG subgraph's own steps, nested under each research row
-        assert "↳ Retrieve: query=" in rows[i] and "↳ Grade: " in rows[i]
+        assert "- Retrieve: query=" in rows[i] and "- Grade: " in rows[i]
     assert "Completeness check" in names
     assert names[-4:] == ["Compliance check", "Collect rule evidence", "Synthesize answer", "Verify answer"]
     assert names.index("Compliance check") > max(i for i, n in enumerate(names) if n == "Completeness check")
     assert "Searching again" not in names
 
-    # AC-2: answer, then the compliance card (FAIL badge, cited rules), then the sources
-    html = _html(assistant)
-    assert expected["answer"].splitlines()[0] in html
-    assert "ga-badge ga-badge--fail" in html and "FAIL" in html
-    assert html.index("ga-badge--fail") > html.index(expected["answer"].splitlines()[0])
-    for chip in ("data_type: customer_pii", "hosting_region: us-east", "model_type: third_party_api"):
-        assert chip in html
+    # AC-2: answer, then the compliance check (FAIL, cited rules), then the sources
+    text = _text(assistant)
+    first_line = expected["answer"].splitlines()[0]
+    assert first_line in text
+    assert "Compliance check: FAIL" in text
+    assert text.index("Compliance check: FAIL") > text.index(first_line)
+    for param in ("data_type: customer_pii", "hosting_region: us-east", "model_type: third_party_api"):
+        assert param in text
 
     (table,) = assistant.dataframe
     df = table.value
     assert list(df.columns) == ["Rule", "Result", "Explanation", "Source"]
     by_rule = dict(zip(df["Rule"], df["Result"], strict=True))
-    assert by_rule["DR-01"] == "✕ Fail" and by_rule["AI-03"] == "✕ Fail"
-    assert set(df["Result"]) <= {"✓ Pass", "✕ Fail"}  # icon plus text, never colour alone
+    assert by_rule["DR-01"] == "Fail" and by_rule["AI-03"] == "Fail"
+    assert set(df["Result"]) <= {"Pass", "Fail"}
     assert "data-residency-policy.md" in set(df["Source"])
 
     n = len(expected["sources"])
-    assert f"Sources ({n})" in html
-    assert _chips(assistant) == n
+    assert assistant.subheader[0].value == f"Sources ({n})"
+    sources = _source_lines(assistant)
+    assert len(sources) == n
     for source in expected["sources"]:
-        assert source["source"] in html
-    assert html.index("Sources (") > html.index("ga-badge--fail")
+        assert source["source"] in text
+    assert text.index(sources[0]) > text.index("Compliance check: FAIL")
 
     # the input is usable again
     proto = _chat_input_proto(at)
     assert not proto.disabled and proto.placeholder == INPUT_PLACEHOLDER
 
 
-def test_step_rows_carry_an_icon_and_a_status_word(workflow_module):
+def test_step_rows_carry_a_status_word(workflow_module):
     at = _ask(_app(), DEMO_QUESTION)
     rows = _rows(_messages(at, "assistant")[0].status[0])
     assert rows
     for row in rows:
-        assert 'class="ga-icon"' in row
-        assert re.search(r"\b(Done|Retry|Failed|Skipped)\b", row)
+        assert re.search(r" · (Done|Retry|Failed|Skipped) · ", row)
 
 
 # -------------------------------------------------------------------- other run states
-def test_single_topic_question_has_no_compliance_card(workflow_module):
+def test_single_topic_question_has_no_compliance_check(workflow_module):
     at = _ask(_app(), SINGLE_TOPIC)
     (assistant,) = _messages(at, "assistant")
 
@@ -243,24 +232,23 @@ def test_single_topic_question_has_no_compliance_card(workflow_module):
     assert sum("Research sub-task" in r for r in rows) == 1
     assert not any("Searching again" in r for r in rows)
 
-    html = _html(assistant)
-    assert "ga-badge" not in html
+    text = _text(assistant)
+    assert "Compliance check:" not in text
     assert not assistant.dataframe
-    assert "data-residency-policy.md" in html
+    assert "data-residency-policy.md" in text
 
 
-def test_no_sources_question_shows_retry_danger_row_and_could_not_answer(workflow_module):
+def test_no_sources_question_shows_retry_and_failed_rows_and_could_not_answer(workflow_module):
     at = _ask(_app(), OFF_TOPIC)
     (assistant,) = _messages(at, "assistant")
 
     rows = _rows(assistant.status[0])
-    assert any("ga-step--retry" in r and "Searching again" in r for r in rows)
-    assert any("ga-step--failed" in r for r in rows)
+    assert any("Searching again" in r and " · Retry · " in r for r in rows)
+    assert any(" · Failed · " in r for r in rows)
 
-    html = _html(assistant)
-    assert "ga-callout--warning" in html and "Could not answer" in html
-    assert "Sources (0)" in html
-    assert _chips(assistant) == 0
+    assert "Could not answer" in _text(assistant)
+    assert assistant.subheader[0].value == "Sources (0)"
+    assert not _source_lines(assistant)
 
 
 def test_running_state_disables_input_and_streams_steps(monkeypatch):
@@ -314,13 +302,13 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
 
     users = _messages(at, "user")
     assistants = _messages(at, "assistant")
-    assert len(users) == 2 and "first question" in _html(users[0])
+    assert len(users) == 2 and "first question" in _text(users[0])
     assert assistants[0].error  # the earlier turn stays intact
     assert not assistants[1].error
-    assert "data-residency-policy.md" in _html(assistants[1])
+    assert "data-residency-policy.md" in _text(assistants[1])
 
 
-def test_empty_answer_shows_the_no_answer_error_card(monkeypatch, workflow_module):
+def test_empty_answer_shows_the_no_answer_error(monkeypatch, workflow_module):
     monkeypatch.setattr(workflow_module, "stream", lambda question: _updates("   "))
     at = _ask(_app(), "anything")
 
@@ -330,18 +318,8 @@ def test_empty_answer_shows_the_no_answer_error_card(monkeypatch, workflow_modul
     assert not _chat_input_proto(at).disabled
 
 
-# ------------------------------------------------------------------------ no font fetch
-def test_page_makes_no_runtime_network_fetch(workflow_module):
-    at = _ask(_app(), DEMO_QUESTION)
-    everything = _html(at.main) + _html(at.sidebar)
-    assert "@import" not in everything
-    assert "fonts.googleapis" not in everything
-    assert not re.search(r"(src|href)=[\"']https?://", everything)
-    assert not re.search(r"url\(\s*[\"']?https?://", everything)
-
-
 # -------------------------------------------------------------------- backend unreachable
-def test_unreachable_backend_shows_an_api_card_and_an_error_turn(monkeypatch):
+def test_unreachable_backend_shows_an_api_error_and_an_error_turn(monkeypatch):
     import httpx
 
     from govassist.ui import client
@@ -353,8 +331,8 @@ def test_unreachable_backend_shows_an_api_card_and_an_error_turn(monkeypatch):
         client, "get_client", lambda: httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(refused))
     )
     at = _app()
-    side = _html(at.sidebar)
-    assert "LLM: unknown" in side and "Backend unreachable" in side
+    (unknown,) = at.sidebar.error
+    assert "LLM: unknown" in unknown.value and "Backend unreachable" in unknown.value
 
     _ask(at, SINGLE_TOPIC)
     (assistant,) = _messages(at, "assistant")

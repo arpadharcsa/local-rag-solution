@@ -1,7 +1,8 @@
 """The test double's contract: the other tests rely on these canned answers."""
 
-import json
-
+from govassist.api.llm import Verdict
+from govassist.api.rag.graph import Verdicts
+from govassist.api.workflow.parsing import ComplianceParams, Subtasks
 from tests.support.dummy_llm import DummyLLM
 
 DEMO = (
@@ -24,7 +25,7 @@ def test_dummy_is_deterministic():
 
 def test_dummy_grade_and_rewrite_contract():
     client = DummyLLM()
-    assert client.invoke("grade", "anything") == "yes"
+    assert client.invoke_structured("grade", "anything", Verdict).yes
     rewritten = client.invoke("rewrite", "q")
     assert rewritten.startswith("q ") and len(rewritten) > 2
     # a second rewrite of the rewritten query adds a different keyword
@@ -32,7 +33,7 @@ def test_dummy_grade_and_rewrite_contract():
 
 
 def test_dummy_decompose_multi_topic_gives_2_to_4_subtasks():
-    subtasks = json.loads(DummyLLM().invoke("decompose", DEMO))
+    subtasks = DummyLLM().invoke_structured("decompose", DEMO, Subtasks).root
     assert 2 <= len(subtasks) <= 4
     assert all(isinstance(s, str) and s for s in subtasks)
     assert len(subtasks) == 3
@@ -40,16 +41,16 @@ def test_dummy_decompose_multi_topic_gives_2_to_4_subtasks():
 
 def test_dummy_decompose_single_topic_gives_one_subtask():
     q = "Which region may we host customer data in?"
-    assert json.loads(DummyLLM().invoke("decompose", q)) == [q]
+    assert DummyLLM().invoke_structured("decompose", q, Subtasks).root == [q]
 
 
 def test_dummy_extract_params_demo_question():
-    params = json.loads(DummyLLM().invoke("extract_params", DEMO))
+    params = DummyLLM().invoke_structured("extract_params", DEMO, ComplianceParams).model_dump()
     assert params == {"data_type": "customer_pii", "hosting_region": "us-east", "model_type": "third_party_api"}
 
 
 def test_dummy_extract_params_undeterminable_gives_nulls():
-    params = json.loads(DummyLLM().invoke("extract_params", "How do we rotate secrets?"))
+    params = DummyLLM().invoke_structured("extract_params", "How do we rotate secrets?", ComplianceParams).model_dump()
     assert params == {"data_type": None, "hosting_region": None, "model_type": None}
 
 
@@ -64,4 +65,5 @@ def test_dummy_answer_is_template_from_chunks():
 
 
 def test_dummy_batch_grade_answers_one_yes_per_chunk():
-    assert DummyLLM().invoke("grade_batch", "Question: q\n\nChunk 1 (a): x\n\nChunk 2 (b): y") == '["yes", "yes"]'
+    answer = DummyLLM().invoke_structured("grade_batch", "Question: q\n\nChunk 1 (a): x\n\nChunk 2 (b): y", Verdicts)
+    assert answer.root == ["yes", "yes"]

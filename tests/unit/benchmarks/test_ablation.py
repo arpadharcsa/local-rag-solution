@@ -22,26 +22,26 @@ def _item(i, category="single-topic"):
 
 
 def test_switches_are_set_inside_the_block_and_restored_after(monkeypatch):
-    monkeypatch.setenv("DECOMPOSE", "on")
-    monkeypatch.delenv("EXTRA_SEARCH", raising=False)
-    with ablation.switches({"EXTRA_SEARCH": "off"}):
-        assert os.environ.get("DECOMPOSE") is None  # unset = on: a config starts from all-on
-        assert os.environ["EXTRA_SEARCH"] == "off"
-    assert os.environ["DECOMPOSE"] == "on" and "EXTRA_SEARCH" not in os.environ
+    monkeypatch.setenv("GOVASSIST_DECOMPOSE", "on")
+    monkeypatch.delenv("GOVASSIST_EXTRA_SEARCH", raising=False)
+    with ablation.switches({"GOVASSIST_EXTRA_SEARCH": "off"}):
+        assert os.environ.get("GOVASSIST_DECOMPOSE") is None  # unset = on: a config starts from all-on
+        assert os.environ["GOVASSIST_EXTRA_SEARCH"] == "off"
+    assert os.environ["GOVASSIST_DECOMPOSE"] == "on" and "GOVASSIST_EXTRA_SEARCH" not in os.environ
 
 
 def test_run_config_runs_under_its_switches_and_counts_llm_calls():
     seen = []
 
     def fake_run(question):
-        seen.append(os.environ.get("DECOMPOSE"))
+        seen.append(os.environ.get("GOVASSIST_DECOMPOSE"))
         return {
             "answer": "residency",
             "sources": [{"source": "a.md"}],
             "call_counts": {"llm.answer": 1, "llm.grade_batch": 2, "retrieval": 5},
         }
 
-    result = ablation.run_config([_item(1), _item(2)], fake_run, {"DECOMPOSE": "off"})
+    result = ablation.run_config([_item(1), _item(2)], fake_run, {"GOVASSIST_DECOMPOSE": "off"})
     assert seen == ["off", "off"]
     assert result["llm_calls"] == 3.0  # only llm.* stages count
     assert result["in_scope"] == (1.0, 2) and result["workflow_recall"] == 1.0
@@ -53,7 +53,7 @@ def test_main_writes_one_row_per_configuration(tmp_path):
     out = tmp_path / "ablation.md"
 
     def fake_run(question):
-        decomposed = os.environ.get("DECOMPOSE") != "off"
+        decomposed = os.environ.get("GOVASSIST_DECOMPOSE") != "off"
         if question == "question 2":
             return {"answer": "could not be answered", "sources": []}
         return {"answer": "residency" if decomposed else "nothing", "sources": [{"source": "a.md"}]}

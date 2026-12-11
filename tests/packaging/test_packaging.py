@@ -26,6 +26,7 @@ DOCKERFILE = ROOT / "Dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 COMPOSE = ROOT / "docker-compose.yml"
 README = ROOT / "README.md"
+ENV_EXAMPLE = ROOT / ".env.example"
 
 README_SECTIONS = (
     "Problem",
@@ -183,7 +184,7 @@ def test_dockerfile_targets_copy_what_they_run_and_start_it():
     assert "uvicorn" in _args(api, "CMD") and "govassist.api.server:app" in _args(api, "CMD")
 
     ui = _image(stages, "ui")
-    assert "packages/ui/" in _args(ui, "COPY") and ".streamlit" in _args(ui, "COPY")
+    assert "packages/ui/" in _args(ui, "COPY")
     assert "8501" in _args(ui, "EXPOSE")
     cmd = _args(ui, "CMD")
     assert "govassist-ui" in cmd and "8501" in cmd and "0.0.0.0" in cmd
@@ -191,7 +192,7 @@ def test_dockerfile_targets_copy_what_they_run_and_start_it():
 
 def test_dockerfile_defaults_ollama_to_the_stack_service():
     envs = _args(_chain(_stages(_text(DOCKERFILE)), "api"), "ENV")
-    assert re.search(r"OLLAMA_BASE_URL[= ]\"?http://ollama:11434", envs)
+    assert re.search(r"GOVASSIST_OLLAMA_BASE_URL[= ]\"?http://ollama:11434", envs)
 
 
 def test_dockerignore_keeps_local_state_out_of_the_image():
@@ -245,10 +246,22 @@ def test_compose_serves_the_ui_on_8501_against_the_api():
 def test_compose_api_uses_only_the_stack_ollama_once_the_model_is_pulled():
     services = _compose()["services"]
     api = services["api"]
-    assert api["environment"]["OLLAMA_BASE_URL"] == "http://ollama:11434"
+    assert api["environment"]["GOVASSIST_OLLAMA_BASE_URL"] == "http://ollama:11434"
     assert "extra_hosts" not in api, "the API must not reach an Ollama outside the stack"
     assert api["depends_on"]["ollama-pull"]["condition"] == "service_completed_successfully"
     assert services["ollama-pull"]["depends_on"]["ollama"]["condition"] == "service_healthy"
+
+
+# --- .env.example ---------------------------------------------------------------
+
+
+def test_env_example_lists_exactly_the_settings():
+    from govassist.core.config import ENV_PREFIX, Settings
+    from govassist.ui.client import UiSettings
+
+    listed = set(re.findall(r"^#? ?(GOVASSIST_[A-Z_]+)=", _text(ENV_EXAMPLE), re.M))
+    fields = [*Settings.model_fields, *UiSettings.model_fields]
+    assert listed == {ENV_PREFIX + name.upper() for name in fields}
 
 
 # --- README (USR-003-03/AC-3, USR-001-03/AC-3) ------------------------------
@@ -301,7 +314,7 @@ def test_readme_run_guide_has_docker_and_local_commands():
 def test_readme_llm_section_explains_install_and_trade_offs():
     llm = _section(_text(README), "LLM setup and trade-offs")
     assert "ollama pull llama3.2:3b" in llm
-    assert "OLLAMA_BASE_URL" in llm
+    assert "GOVASSIST_OLLAMA_BASE_URL" in llm
     lowered = llm.lower()
     assert "latency" in lowered and "quality" in lowered
 

@@ -2,24 +2,29 @@ r"""Single LLM abstraction used by every graph node: a local model served by Oll
 
 ``get_llm()`` returns a :class:`BaseLLM`::
 
-    llm.model                     # the Ollama model name
-    llm.invoke(prompt_kind, text) # -> str
+    llm.model                                     # the Ollama model name
+    llm.invoke(prompt_kind, text)                 # -> str, for the free-text kinds
+    llm.invoke_structured(prompt_kind, text, M)   # -> an instance of the pydantic model M
 
 ``prompt_kind`` is a :data:`PromptKind`: ``grade, grade_batch, rewrite, decompose, extract_params,
-answer, judge``. Each kind has one :class:`PromptSpec` in :data:`PROMPTS`.
+answer, judge``. Each kind has one :class:`PromptSpec` in :data:`PROMPTS`. A structured call
+hands the schema's JSON schema to Ollama, which constrains the output to it (no JSON fishing
+in free text); an answer that still does not validate raises. Each schema is the format its
+prompt already asks for (a JSON list, a JSON object, one word), so the model answers as it
+would without the constraint: a wrapping JSON object made llama3.2:3b grade a fifth fewer chunks relevant.
 
 Prompt conventions (callers pass plain data; the Ollama client adds the instructions):
 
-* ``grade``          ``"Question: ...\nChunk: ..."``  -> ``yes`` / ``no``
+* ``grade``          ``"Question: ...\nChunk: ..."``  -> :class:`Verdict`
 * ``grade_batch``    ``"Question: ...\n\nChunk 1 (...): ...\n\nChunk 2 ..."`` -> JSON list of
                      ``"yes"`` / ``"no"``, one per chunk, in order
-* ``rewrite``        the current search query         -> a better query
+* ``rewrite``        the current search query         -> a better query (text)
 * ``decompose``      the user question                -> JSON list of 1-4 sub-task strings
 * ``extract_params`` the user question                -> JSON object with ``data_type``,
                      ``hosting_region``, ``model_type`` (``null`` when not determinable)
 * ``answer``         free text built from the retrieved chunks and the compliance result
 * ``judge``          ``"Question: ...\n\nSources:\n- [file – section] text\n...\n\nAnswer: ..."``
-                     -> ``yes`` when the answer is faithful to the sources, else ``no``
+                     -> :class:`Verdict`: ``yes`` when the answer is faithful to the sources
 
 When Ollama is unreachable (2 s ping on ``/api/tags``) or the model is not pulled,
 ``get_llm()`` raises :class:`LLMUnavailableError`. Only a working client is cached, so an
@@ -28,13 +33,14 @@ Ollama that starts, or a model that finishes downloading, is picked up without a
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
-import urllib.request
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Literal, NamedTuple, get_args
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar, cast, get_args
+
+from pydantic import BaseModel, RootModel
 
 from govassist.core import config
 from govassist.core.timing import record
@@ -46,6 +52,17 @@ logger = logging.getLogger(__name__)
 
 PromptKind = Literal["grade", "grade_batch", "rewrite", "decompose", "extract_params", "answer", "judge"]
 PROMPT_KINDS: tuple[PromptKind, ...] = get_args(PromptKind)
+Model = TypeVar("Model", bound=BaseModel)
+T = TypeVar("T")
+
+
+class Verdict(RootModel[Literal["yes", "no"]]):
+    """A one-word yes/no answer (``grade``, ``judge``): the JSON string ``"yes"`` or ``"no"``."""
+
+    @property
+    def yes(self) -> bool:
+        """True for ``yes``."""
+        return self.root == "yes"
 
 
 class PromptSpec(NamedTuple):
@@ -137,18 +154,30 @@ class BaseLLM(ABC):
     model: str  # the model name, shown in the UI and in the evaluation reports
 
     def invoke(self, prompt_kind: PromptKind, prompt: str) -> str:
-        """The model's answer to ``prompt``, a prompt of kind ``prompt_kind``."""
+        """The model's free-text answer to ``prompt``, a prompt of kind ``prompt_kind``."""
+        return self._timed(prompt_kind, lambda: self._complete(prompt_kind, prompt))
+
+    def invoke_structured(self, prompt_kind: PromptKind, prompt: str, schema: type[Model]) -> Model:
+        """The model's answer to ``prompt`` as an instance of ``schema``; raises when it does not validate."""
+        return self._timed(prompt_kind, lambda: self._complete_structured(prompt_kind, prompt, schema))
+
+    @staticmethod
+    def _timed(prompt_kind: PromptKind, call: Callable[[], T]) -> T:
         if prompt_kind not in PROMPT_KINDS:
             raise ValueError(f"unknown prompt_kind {prompt_kind!r}; expected one of {PROMPT_KINDS}")
         start = time.perf_counter()
         try:
-            return self._complete(prompt_kind, prompt)
+            return call()
         finally:
             record(f"llm.{prompt_kind}", time.perf_counter() - start)
 
     @abstractmethod
     def _complete(self, prompt_kind: PromptKind, prompt: str) -> str:
-        """The provider-specific completion."""
+        """The provider-specific free-text completion."""
+
+    @abstractmethod
+    def _complete_structured(self, prompt_kind: PromptKind, prompt: str, schema: type[Model]) -> Model:
+        """The provider-specific completion constrained to ``schema``."""
 
 
 # -------------------------------------------------------------------------- ollama
@@ -164,9 +193,17 @@ class OllamaLLM(BaseLLM):
         }
 
     def _complete(self, prompt_kind: PromptKind, prompt: str) -> str:
-        response = self._chats[prompt_kind].invoke([("system", PROMPTS[prompt_kind].system), ("human", prompt)])
+        response = self._chats[prompt_kind].invoke(_messages(prompt_kind, prompt))
         content = getattr(response, "content", response)
         return str(content).strip()
+
+    def _complete_structured(self, prompt_kind: PromptKind, prompt: str, schema: type[Model]) -> Model:
+        structured = self._chats[prompt_kind].with_structured_output(schema, method="json_schema")
+        return cast("Model", structured.invoke(_messages(prompt_kind, prompt)))
+
+
+def _messages(prompt_kind: PromptKind, prompt: str) -> list[tuple[str, str]]:
+    return [("system", PROMPTS[prompt_kind].system), ("human", prompt)]
 
 
 def _build_chat_model(model: str, base_url: str, timeout: float, max_tokens: int) -> ChatOllama:
@@ -183,9 +220,9 @@ def _build_chat_model(model: str, base_url: str, timeout: float, max_tokens: int
 
 def _fetch_tags(base_url: str, timeout: float) -> list[str]:
     """Names of the models Ollama has pulled. Raises on any connection problem."""
-    with urllib.request.urlopen(f"{base_url}/api/tags", timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    return [m.get("name", "") for m in payload.get("models", [])]
+    from ollama import Client  # installed with langchain-ollama
+
+    return [model.model or "" for model in Client(host=base_url, timeout=timeout).list().models]
 
 
 def _model_present(model: str, tags: list[str]) -> bool:
@@ -218,7 +255,8 @@ def get_llm() -> BaseLLM:
     Raises :class:`LLMUnavailableError` when Ollama is not ready. A failure is not cached,
     so the next call probes Ollama again and picks up a server or model that is ready now.
     """
-    key = (config.llm_model(), config.ollama_base_url())
+    settings = config.get_settings()
+    key = (settings.llm_model, settings.ollama_base_url)
     with _CACHE_LOCK:
         client = _CACHE.get(key)
         if client is None:
@@ -239,4 +277,4 @@ def _connect(model: str, base_url: str) -> BaseLLM:
             f"Ollama model {model!r} is not pulled (available: {available}). Run `ollama pull {model}`."
         )
     logger.info("Using local Ollama model %s at %s", model, base_url)
-    return OllamaLLM(model, base_url, config.llm_request_timeout())
+    return OllamaLLM(model, base_url, config.get_settings().llm_request_timeout)

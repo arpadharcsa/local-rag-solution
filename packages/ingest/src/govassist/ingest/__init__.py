@@ -5,18 +5,18 @@
 
 Pipeline, one module per step:
 
-1. :mod:`.documents`: find every file under ``data/kb/`` with a loader (Markdown, plain
-   text, PDF) and read it; a bad file is skipped with a WARNING.
-2. :mod:`.markdown`: strip front-matter and markup noise, keep the headings.
-3. :mod:`.chunking`: heading-aware chunks (<= 800 chars, ~80 overlap; a PDF page is a section).
-4. :mod:`.index`: embed with ``all-MiniLM-L6-v2`` and write to the Chroma collection.
-5. :mod:`.pipeline`: does the above only for new and changed files and deletes removed
-   ones; a change to the embedding model or the chunking settings rebuilds everything.
-6. :mod:`.cli`: the command line and its one-line summary.
+1. :mod:`.markdown`: strip front-matter and markup noise, keep the headings.
+2. :mod:`.documents`: find every file under ``data/kb/`` with a loader (Markdown, plain
+   text, PDF), read it (a bad file is skipped with a WARNING) and cut it into heading-aware
+   chunks (<= 800 chars, ~80 overlap; a PDF page is a section) with LangChain's splitters.
+3. :mod:`.pipeline`: embed with ``all-MiniLM-L6-v2`` into the Chroma collection through
+   LangChain's indexing API: only new chunks are embedded, stale ones are deleted; a change
+   to the embedding model or the chunking settings rebuilds everything.
+4. :mod:`.cli`: the command line and its one-line summary.
 
 Chunk metadata (shared contract, read by the RAG subgraph, UI and eval):
-``{source, doc_type (adr|runbook|policy), title, section}``, plus ``path`` and
-``file_hash`` for the incremental update. Querying the index lives in
+``{source, doc_type (adr|runbook|policy), title, section}``, plus ``path`` (the file under
+the KB folder) for the incremental update. Querying the index lives in
 :mod:`govassist.core.store`.
 """
 

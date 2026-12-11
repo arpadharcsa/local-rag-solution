@@ -132,11 +132,9 @@ def _judge_prompt(question: str, answer: str, state: dict[str, Any]) -> str:
 
 def _judge(question: str, answer: str, state: dict[str, Any]) -> str:
     """Optional LLM-as-judge: "yes" when the LLM finds the answer faithful to its sources."""
-    from govassist.api.llm import get_llm
-    from govassist.api.llm_output import is_yes
+    from govassist.api.llm import Verdict, get_llm
 
-    verdict = get_llm().invoke("judge", _judge_prompt(question, answer, state))
-    return "yes" if is_yes(verdict) else "no"
+    return get_llm().invoke_structured("judge", _judge_prompt(question, answer, state), Verdict).root
 
 
 def _yes_no(flag: bool) -> str:

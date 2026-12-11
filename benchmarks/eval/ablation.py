@@ -42,21 +42,21 @@ logger = logging.getLogger(__name__)
 
 ABLATION_MD = RESULTS_DIR / "ablation.md"
 _ALL_OFF = {
-    "DECOMPOSE": "off",
-    "MAX_REWRITES": "0",
-    "EXTRA_SEARCH": "off",
-    "RULE_EVIDENCE": "off",
-    "VERIFY_ANSWER": "off",
+    "GOVASSIST_DECOMPOSE": "off",
+    "GOVASSIST_MAX_REWRITES": "0",
+    "GOVASSIST_EXTRA_SEARCH": "off",
+    "GOVASSIST_RULE_EVIDENCE": "off",
+    "GOVASSIST_VERIFY_ANSWER": "off",
 }
 CONFIGS: dict[str, tuple[str, dict[str, str]]] = {
     "full": ("Full agentic workflow", {}),
-    "no_decompose": ("No decomposition", {"DECOMPOSE": "off"}),
+    "no_decompose": ("No decomposition", {"GOVASSIST_DECOMPOSE": "off"}),
     "no_retries": (
         "No corrective retrieval (no rewrites, no extra search)",
-        {"MAX_REWRITES": "0", "EXTRA_SEARCH": "off"},
+        {"GOVASSIST_MAX_REWRITES": "0", "GOVASSIST_EXTRA_SEARCH": "off"},
     ),
-    "no_rule_evidence": ("No rule evidence", {"RULE_EVIDENCE": "off"}),
-    "no_verify": ("No answer verification", {"VERIFY_ANSWER": "off"}),
+    "no_rule_evidence": ("No rule evidence", {"GOVASSIST_RULE_EVIDENCE": "off"}),
+    "no_verify": ("No answer verification", {"GOVASSIST_VERIFY_ANSWER": "off"}),
     "plain_rag": ("Plain RAG: retrieve, grade, answer (all of the above off)", _ALL_OFF),
 }
 SWITCHES = tuple(_ALL_OFF)
@@ -131,7 +131,7 @@ def render(results: dict[str, dict[str, Any]], model: str, n_questions: int) -> 
         f"- Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         f"- LLM model: {model}",
         f"- Questions: {n_questions} (`benchmarks/eval/questions.yaml`), scored as in `reports/eval/results.md`",
-        "- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER`"
+        f"- Switches: {', '.join(f'`{name}`' for name in SWITCHES)}"
         " (see `packages/core/src/govassist/core/config.py`);"
         " the compliance tool runs in every configuration",
         "",

@@ -23,8 +23,7 @@ from govassist.core.store import RetrievedChunk, search
 from govassist.core.timing import current_accumulator, record, timed
 
 from ..compliance.tool import check_compliance
-from ..llm import get_llm
-from ..llm_output import is_yes
+from ..llm import Verdict, get_llm
 from ..rag.graph import rag_graph
 from ..state import ResearchTask, RuleEvidence, StepRecord, SubtaskResult, WorkflowState
 from .answer import (
@@ -41,7 +40,7 @@ from .answer import (
     judge_prompt,
     with_required_lines,
 )
-from .parsing import parse_params, parse_subtasks, unstated_params
+from .parsing import ComplianceParams, Subtasks, clean_subtasks, complete_params, unstated_params
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +108,7 @@ def _step(detail: str, status: str = "done") -> dict[str, str]:
 
 
 def _max_attempts() -> int:
-    return MAX_ATTEMPTS_PER_SUBTASK if config.extra_search_enabled() else 1
+    return MAX_ATTEMPTS_PER_SUBTASK if config.get_settings().extra_search else 1
 
 
 def _to_research(state: WorkflowState) -> list[ResearchTask]:
@@ -135,10 +134,10 @@ def _unanswered(state: WorkflowState) -> list[str]:
 def decompose(state: WorkflowState) -> dict[str, Any]:
     """Split the question into 1-4 sub-tasks (the question itself when that fails)."""
     question = state["question"]
-    if not config.decompose_enabled():  # ablation: plain RAG on the question as asked
+    if not config.get_settings().decompose:  # ablation: plain RAG on the question as asked
         return {"subtasks": [question], "steps": [_step("decomposition off: 1 sub-task (the question as asked)")]}
     try:
-        subtasks = parse_subtasks(get_llm().invoke("decompose", question))
+        subtasks = clean_subtasks(get_llm().invoke_structured("decompose", question, Subtasks))
     except Exception as exc:  # noqa: BLE001 - any LLM failure falls back to one sub-task
         logger.warning("decompose failed (%s): using the question as the only sub-task", exc)
         return {"subtasks": [question], "error": f"decompose: {exc}", "steps": [_step(ONE_SUBTASK)]}
@@ -153,7 +152,7 @@ def extract_compliance_params(state: WorkflowState) -> dict[str, Any]:
     """The question's compliance parameters; ``{}`` (check skipped) unless it states all three."""
     question = state["question"]
     try:
-        params = parse_params(get_llm().invoke("extract_params", question))
+        params = complete_params(get_llm().invoke_structured("extract_params", question, ComplianceParams))
     except Exception as exc:  # noqa: BLE001 - no params means no compliance check
         logger.warning("extract_params failed (%s): compliance check skipped", exc)
         error = "; ".join(filter(None, [state.get("error"), f"extract_params: {exc}"]))
@@ -232,7 +231,7 @@ def _evidence_search(query: str, source: str) -> list[RetrievedChunk]:
 def collect_rule_evidence(state: WorkflowState) -> dict[str, Any]:
     """Search each document an evaluated rule comes from, with those rules' explanations."""
     result = state.get("compliance_result") or {}
-    if not config.rule_evidence_enabled():  # ablation
+    if not config.get_settings().rule_evidence:  # ablation
         return {"rule_evidence": [], "steps": [_step("rule evidence off", "skipped")]}
     if "error" in result or not result.get("results"):
         return {"rule_evidence": [], "steps": [_step("no evaluated rules: nothing to collect", "skipped")]}
@@ -282,7 +281,7 @@ def synthesize_answer(state: WorkflowState) -> dict[str, Any]:
 @_node("verify_answer")
 def verify_answer(state: WorkflowState) -> dict[str, Any]:
     """Check the draft against its sources: cited files must be sources, claims supported."""
-    if not config.verify_answer_enabled():
+    if not config.get_settings().verify_answer:
         return {"verification": {"checked": False}, "steps": [_step("answer verification off", "skipped")]}
     drafts = state.get("answer_attempts") or 1
     answer = state.get("answer") or ""
@@ -313,10 +312,10 @@ def _judge_verdict(question: str, answer: str, docs: list[Any]) -> str:
     """``yes`` | ``no`` from the LLM judge, or why it was not asked (``not needed`` | ``off`` | ``error``)."""
     if not docs:  # nothing retrieved: the answer can only say it could not answer
         return "not needed"
-    if not config.verify_judge_enabled():
+    if not config.get_settings().verify_judge:
         return "off"
     try:
-        return "yes" if is_yes(get_llm().invoke("judge", judge_prompt(question, answer, docs))) else "no"
+        return get_llm().invoke_structured("judge", judge_prompt(question, answer, docs), Verdict).root
     except Exception as exc:  # noqa: BLE001 - an unavailable judge must not fail the answer
         logger.warning("verify_answer: judge failed (%s): checking citations only", exc)
         return "error"

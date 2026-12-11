@@ -1,9 +1,11 @@
 """Deterministic test double for :class:`govassist.api.llm.BaseLLM` (no model, no network).
 
-The root ``conftest.py`` serves it from ``get_llm()`` in every test. Its answers per prompt kind:
+The root ``conftest.py`` serves it from ``get_llm()`` in every test. A structured call validates
+the dummy's JSON answer against the caller's schema, as the Ollama client does. Its answers per
+prompt kind:
 
 * ``grade`` / ``grade_batch``: ``yes`` for every chunk. Relevance comes from the retrieval
-  distance gate instead: the tests set ``GRADE_MAX_DISTANCE`` to
+  distance gate instead: the tests set ``GOVASSIST_GRADE_MAX_DISTANCE`` to
   :data:`DUMMY_RELEVANCE_MAX_DISTANCE`, so a chunk is relevant when it is that close.
 * ``rewrite``: the query plus the first governance keyword it lacks.
 * ``decompose``: one sub-task per topic (ADRs, policies, runbooks) when the question names
@@ -20,7 +22,7 @@ import json
 import re
 from collections.abc import Callable
 
-from govassist.api.llm import BaseLLM, PromptKind
+from govassist.api.llm import BaseLLM, Model, PromptKind
 from govassist.core import config
 
 # Tuned on the sample KB with all-MiniLM-L6-v2: a chunk this close to the question is relevant.
@@ -30,6 +32,7 @@ _MD_FILE = re.compile(r"[\w.-]+\.md\b")
 _REWRITE_KEYWORDS = ("policy", "architecture decision", "runbook", "governance")
 _ANSWER_LINE_PREFIXES = ("- ", "* ", "Compliance", "Unanswered", "Could not answer")
 _ANSWER_LINE_MAX_CHARS = 300
+_TEXT_KINDS = ("rewrite", "answer")  # the other kinds answer in JSON, as structured calls do
 
 _TOPICS = (
     # (regex on question, sub-task label)
@@ -45,7 +48,7 @@ class DummyLLM(BaseLLM):
     model = "dummy"
 
     def _complete(self, prompt_kind: PromptKind, prompt: str) -> str:
-        handlers: dict[PromptKind, Callable[[str], str]] = {
+        handlers: dict[PromptKind, Callable[[str], object]] = {
             "grade": self._grade,
             "grade_batch": self._grade_batch,
             "rewrite": self._rewrite,
@@ -54,15 +57,19 @@ class DummyLLM(BaseLLM):
             "answer": self._answer,
             "judge": self._judge,
         }
-        return handlers[prompt_kind](prompt)
+        answer = handlers[prompt_kind](prompt)
+        return str(answer) if prompt_kind in _TEXT_KINDS else json.dumps(answer)
+
+    def _complete_structured(self, prompt_kind: PromptKind, prompt: str, schema: type[Model]) -> Model:
+        return schema.model_validate_json(self._complete(prompt_kind, prompt))
 
     @staticmethod
     def _grade(prompt: str) -> str:
         return "yes"
 
     @staticmethod
-    def _grade_batch(prompt: str) -> str:
-        return json.dumps(["yes"] * len(re.findall(r"^Chunk \d+", prompt, re.M)))
+    def _grade_batch(prompt: str) -> list[str]:
+        return ["yes"] * len(re.findall(r"^Chunk \d+", prompt, re.M))
 
     @staticmethod
     def _rewrite(prompt: str) -> str:
@@ -74,7 +81,7 @@ class DummyLLM(BaseLLM):
         return f"{query} guidelines"
 
     @staticmethod
-    def _decompose(prompt: str) -> str:
+    def _decompose(prompt: str) -> list[str]:
         question = prompt.strip()
         topics = [label for pattern, label in _TOPICS if pattern.search(question)]
         if len(topics) >= 2:
@@ -82,11 +89,11 @@ class DummyLLM(BaseLLM):
             head = re.split(r"[:?]|\bwhich\b|\bwhat\b", question, maxsplit=1, flags=re.I)[0].strip(" ,.")
             context = head or question
             subtasks = [f"Which {label} apply when: {context}?" for label in topics]
-            return json.dumps(subtasks[: config.MAX_SUBTASKS])
-        return json.dumps([question])
+            return subtasks[: config.MAX_SUBTASKS]
+        return [question]
 
     @staticmethod
-    def _extract_params(prompt: str) -> str:
+    def _extract_params(prompt: str) -> dict[str, str | None]:
         text = prompt.lower()
 
         data_type = None
@@ -113,7 +120,7 @@ class DummyLLM(BaseLLM):
         elif re.search(r"third[- ]party|external (?:llm|model|api)|hosted api|\bopenai\b", text):
             model = "third_party_api"
 
-        return json.dumps({"data_type": data_type, "hosting_region": region, "model_type": model})
+        return {"data_type": data_type, "hosting_region": region, "model_type": model}
 
     @staticmethod
     def _judge(prompt: str) -> str:

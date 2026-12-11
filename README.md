@@ -58,10 +58,10 @@ load test call the workflow in-process.
 
 | Package (`packages/…`) | Module | Contents | Depends on |
 |---|---|---|---|
-| `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `store` (embedding model, Chroma client, `search`, `warm_up`): the read side of the index | chromadb, sentence-transformers |
-| `govassist-ingest` (`ingest/`) | `govassist.ingest` | loaders, cleaning, chunking, incremental indexing; `python -m govassist.ingest` | core, pypdf |
+| `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `store` (embedding model, Chroma vector store, `search`, `warm_up`): the read side of the index | langchain-chroma, langchain-huggingface |
+| `govassist-ingest` (`ingest/`) | `govassist.ingest` | loaders, cleaning, chunking (LangChain text splitters), incremental indexing (LangChain indexing API); `python -m govassist.ingest` | core, pypdf, langchain-text-splitters, langchain-classic |
 | `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `rag/`, `compliance/`, `server` (FastAPI) | core, LangGraph, FastAPI |
-| `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, theme, HTTP `client` | streamlit, httpx (no backend code) |
+| `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, HTTP `client` | streamlit, httpx (no backend code) |
 
 ```mermaid
 flowchart LR
@@ -135,7 +135,7 @@ graph TD;
 | `run_compliance_check` | Calls the compliance tool and logs the verdict as a step. |
 | `collect_rule_evidence` | Tool output drives retrieval: for each document an evaluated rule comes from, searches only that document (Chroma `where` filter) with the rules' explanations, so the answer quotes and cites the policy text behind the verdict. |
 | `synthesize_answer` | Writes the answer from the sub-task results, the verdict and its rule evidence, lists unanswerable sub-tasks explicitly, and builds the de-duplicated sources. On a rewrite it adds the verifier's feedback to the prompt. |
-| `verify_answer` | Grounding check before the answer is returned. Every cited file must be one the searches returned, and an LLM judge (`judge` prompt kind, the same prompt as the evaluation's `--judge`) must find every statement supported by the retrieved chunks. Conditional edge: an unsupported draft goes back to `synthesize_answer` once with the reason; if the rewrite is still unsupported, the answer is returned with a visible "could not confirm" note. A failing judge falls back to the citation check; `VERIFY_ANSWER=off` skips the node. |
+| `verify_answer` | Grounding check before the answer is returned. Every cited file must be one the searches returned, and an LLM judge (`judge` prompt kind, the same prompt as the evaluation's `--judge`) must find every statement supported by the retrieved chunks. Conditional edge: an unsupported draft goes back to `synthesize_answer` once with the reason; if the rewrite is still unsupported, the answer is returned with a visible "could not confirm" note. A failing judge falls back to the citation check; `GOVASSIST_VERIFY_ANSWER=off` skips the node. |
 
 `workflow.run(question)` returns the final state; `workflow.stream(question)` yields one
 LangGraph `stream_mode="updates"` event per node (the UI uses it to show steps live; each
@@ -159,9 +159,9 @@ not part of the 6 above, and it runs on its own:
   section}`, `distance`), `rewrites_used` (0-2), `steps` (`[{name, detail}]`) and
   `no_relevant_sources` (bool; when true `documents` is empty).
 - **Grading:** one LLM call grades all retrieved chunks and returns a JSON
-  list of yes/no (`GRADE_MODE=batch`, the default; an unparseable reply falls back to one
-  call per chunk, as does `GRADE_MODE=per_chunk`). Before that, a chunk whose cosine
-  distance to the question is above `GRADE_MAX_DISTANCE` (0.75) is irrelevant without an
+  list of yes/no (`GOVASSIST_GRADE_MODE=batch`, the default; an unparseable reply falls back to one
+  call per chunk, as does `GOVASSIST_GRADE_MODE=per_chunk`). Before that, a chunk whose cosine
+  distance to the question is above `GOVASSIST_GRADE_MAX_DISTANCE` (0.75) is irrelevant without an
   LLM call, so an off-topic question costs no grading call at all. The cap is loose on
   purpose: the farthest relevant chunk in the evaluation set is at 0.62, the off-topic
   questions' nearest chunks at 0.79-0.90 (it was chosen on the evaluation questions
@@ -171,16 +171,18 @@ not part of the 6 above, and it runs on its own:
 ### Tools
 
 1. **RAG retrieval**: the subgraph above, over a Chroma index of heading-aware chunks
-   (500-800 characters, 80 overlap) embedded with `all-MiniLM-L6-v2`. Chunk metadata is
-   `source, doc_type, title, section` (plus `path`, `file_hash` for incremental updates).
+   (at most 800 characters, 80 overlap) embedded with `all-MiniLM-L6-v2`. Chunk metadata is
+   `source, doc_type, title, section` (plus `path` for incremental updates).
 
 ### Data integration
 
 `python -m govassist.ingest` reads every file under `data/kb/` that has a loader:
 Markdown (front matter, headings as sections), plain text, and PDF (one section per page,
-the PDF title as document title); add a reader to `govassist.ingest.pipeline.LOADERS` for more formats.
-Re-runs are **incremental**: each chunk records its file's path and SHA-256, so only new
-and changed files are re-chunked and re-embedded and removed files are deleted from the
+the PDF title as document title); add a reader to `govassist.ingest.documents.LOADERS` for more formats.
+Sections come from LangChain's `MarkdownHeaderTextSplitter`, chunks from its
+`RecursiveCharacterTextSplitter`. Re-runs are **incremental** through LangChain's indexing
+API: a record manager (`records.sqlite` in the index folder) keeps a hash of every chunk, so
+only new chunks are embedded and the chunks of changed and removed files are deleted from the
 index; a change to the embedding model or chunking settings rebuilds it, as does
 `--full`. In compose the `ingest` job runs before the API on every `up`, so a changed
 knowledge base is picked up then; in a running stack, run `docker compose run --rm ingest`
@@ -248,7 +250,7 @@ target each), two run the pinned `ollama/ollama` image:
 | Service | Image | What it does |
 |---|---|---|
 | `ollama` | `ollama/ollama` | The local LLM server on `:11434` (compose network only), models in the `ollama_data` volume |
-| `ollama-pull` | `ollama/ollama` | One-shot job: pulls `LLM_MODEL` (default `llama3.2:3b`, about 2 GB) into `ollama`, then exits |
+| `ollama-pull` | `ollama/ollama` | One-shot job: pulls `GOVASSIST_LLM_MODEL` (default `llama3.2:3b`, about 2 GB) into `ollama`, then exits |
 | `ingest` | target `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
 | `api` | target `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
 | `ui` | target `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
@@ -287,8 +289,7 @@ uv run govassist-ui                                     # frontend, http://local
 
 Start Ollama first (see [LLM setup and trade-offs](#llm-setup-and-trade-offs)). The UI finds the API at
 `http://localhost:8000` by default (`GOVASSIST_API_URL` to change it). `govassist-ui` is
-`streamlit run packages/ui/src/govassist/ui/app.py`; run it from the repository root so
-Streamlit picks up the theme in `.streamlit/config.toml`.
+`streamlit run packages/ui/src/govassist/ui/app.py`.
 
 Tests use a deterministic test-double LLM (`tests/support/dummy_llm.py`), so they need no
 model and no network. They live in `tests/`, one folder per kind:
@@ -328,8 +329,8 @@ To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core
 
 ## LLM setup and trade-offs
 
-The app runs on a local model served by Ollama. `LLM_MODEL` names the model (default
-`llama3.2:3b`) and `OLLAMA_BASE_URL` its address: in compose always the stack's own
+The app runs on a local model served by Ollama. `GOVASSIST_LLM_MODEL` names the model (default
+`llama3.2:3b`) and `GOVASSIST_OLLAMA_BASE_URL` its address: in compose always the stack's own
 `http://ollama:11434`, locally `http://localhost:11434` by default. If Ollama is
 unreachable or the model is not pulled, `GET /llm` answers 503 with the reason, the UI
 shows "LLM: unavailable", and questions fail with that error. The API probes Ollama again
@@ -352,20 +353,37 @@ Trade-offs of `llama3.2:3b`:
 | Needs | Ollama running, the model pulled, about 4 GB RAM free. |
 | Cost, network | $0; only `localhost:11434`, no API key. |
 
+Every answer the code reads (sub-tasks, compliance parameters, relevance verdicts, the judge)
+is a structured call: `ChatOllama.with_structured_output(..., method="json_schema")` hands a
+pydantic schema to Ollama, which constrains the output to it, so no JSON is fished out of free
+text. Each schema is the format its prompt already asks for (a JSON list, a JSON object, one
+word): wrapping the batch verdicts in a JSON object made `llama3.2:3b` grade a fifth fewer chunks
+relevant and trigger needless query rewrites. With the matching formats the evaluation scores
+are unchanged.
+
 The compliance verdict never comes from the LLM: the same parameters always give the same verdict.
 
-Behaviour switches (environment variables, read on every run; the ablation in
-`benchmarks/eval/ablation.py` uses them):
+### Configuration
+
+Every setting is a `GOVASSIST_*` environment variable, or a line in a `.env` file in the
+working directory (a real environment variable wins). [`.env.example`](.env.example) lists them
+all with their defaults: `cp .env.example .env` and uncomment what you change. The fields of
+`Settings` in `packages/core/src/govassist/core/config.py` define names, types and ranges; a
+value outside them stops the API or ingestion with an error naming the variable. The API
+and the ingestion log the settings in effect at start-up. `.env` is git- and docker-ignored.
+
+Behaviour switches (read on every run; the ablation in `benchmarks/eval/ablation.py` uses them):
 
 | Variable | Default | Effect when changed |
 |---|---|---|
-| `GRADE_MODE` | `batch` | `per_chunk`: one grading LLM call per retrieved chunk |
-| `GRADE_MAX_DISTANCE` | `0.75` | Chunks farther from the question are rejected before LLM grading; `off`: grade every chunk |
-| `DECOMPOSE` | `on` | `off`: the question is researched whole, as one sub-task |
-| `MAX_REWRITES` | `2` | Query rewrites per RAG subgraph run (`0`-`5`) |
-| `EXTRA_SEARCH` | `on` | `off`: no broadened second search for a sub-task with no relevant sources |
-| `RULE_EVIDENCE` | `on` | `off`: no search for the policy text behind the evaluated compliance rules |
-| `VERIFY_ANSWER` | `on` | `off`: the answer is returned without the grounding check |
+| `GOVASSIST_GRADE_MODE` | `batch` | `per_chunk`: one grading LLM call per retrieved chunk |
+| `GOVASSIST_GRADE_MAX_DISTANCE` | `0.75` | Chunks farther from the question are rejected before LLM grading; `off`: grade every chunk |
+| `GOVASSIST_DECOMPOSE` | `on` | `off`: the question is researched whole, as one sub-task |
+| `GOVASSIST_MAX_REWRITES` | `2` | Query rewrites per RAG subgraph run (`0`-`5`) |
+| `GOVASSIST_EXTRA_SEARCH` | `on` | `off`: no broadened second search for a sub-task with no relevant sources |
+| `GOVASSIST_RULE_EVIDENCE` | `on` | `off`: no search for the policy text behind the evaluated compliance rules |
+| `GOVASSIST_VERIFY_ANSWER` | `on` | `off`: the answer is returned without the grounding check |
+| `GOVASSIST_VERIFY_JUDGE` | `off` | `on`: an LLM judge inside `verify_answer` also checks every statement |
 
 ## Evaluation results
 
@@ -441,7 +459,7 @@ Conclusions:
 - **A 3B model cannot judge faithfulness.** On 9 calibration answers the `judge` prompt
   said "no" to 8-9, correct abstentions included, and a variant that lists unsupported
   statements flagged supported ones. `verify_answer` therefore runs only its
-  deterministic citation check by default (`VERIFY_JUDGE=on` adds the LLM judge for a
+  deterministic citation check by default (`GOVASSIST_VERIFY_JUDGE=on` adds the LLM judge for a
   larger model), and the evaluation's `--judge` column is not reported here.
 
 ## Load-test results

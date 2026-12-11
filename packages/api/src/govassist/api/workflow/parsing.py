@@ -9,12 +9,24 @@ from __future__ import annotations
 
 import re
 
+from pydantic import BaseModel, RootModel
+
 from govassist.core import config
 
-from ..compliance.tool import ALLOWED_VALUES
-from ..llm_output import first_json_value
+from ..compliance.tool import DataType, HostingRegion, ModelType
 
-COMPLIANCE_PARAMS = ("data_type", "hosting_region", "model_type")
+
+class Subtasks(RootModel[list[str]]):
+    """The ``decompose`` answer: a JSON list of sub-task strings."""
+
+
+class ComplianceParams(BaseModel):
+    """The ``extract_params`` answer; ``None`` for a value the question does not determine."""
+
+    data_type: DataType | None
+    hosting_region: HostingRegion | None
+    model_type: ModelType | None
+
 
 # parameter -> wording that shows the question talks about it
 _PARAM_CUES = {
@@ -28,27 +40,16 @@ _PARAM_CUES = {
 }
 
 
-def parse_subtasks(raw: str) -> list[str] | None:
-    """The non-empty sub-task strings of a ``decompose`` answer (at most ``MAX_SUBTASKS``), or None."""
-    items = first_json_value(raw, "[")
-    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
-        return None
-    subtasks = [item.strip() for item in items if item.strip()]
+def clean_subtasks(answer: Subtasks) -> list[str] | None:
+    """The non-empty sub-tasks of a ``decompose`` answer (at most ``MAX_SUBTASKS``), or None."""
+    subtasks = [item.strip() for item in answer.root if item.strip()]
     return subtasks[: config.MAX_SUBTASKS] or None
 
 
-def parse_params(raw: str) -> dict[str, str]:
-    """All three compliance parameters of an ``extract_params`` answer, normalised and valid, or ``{}``."""
-    data = first_json_value(raw, "{")
-    if not isinstance(data, dict):
-        return {}
-    params = {}
-    for name in COMPLIANCE_PARAMS:
-        value = data.get(name)
-        if not isinstance(value, str) or value.strip().lower() not in ALLOWED_VALUES[name]:
-            return {}
-        params[name] = value.strip().lower()
-    return params
+def complete_params(answer: ComplianceParams) -> dict[str, str]:
+    """All three compliance parameters of an ``extract_params`` answer, or ``{}`` when one is missing."""
+    params = answer.model_dump()
+    return params if all(params.values()) else {}
 
 
 def unstated_params(question: str) -> list[str]:

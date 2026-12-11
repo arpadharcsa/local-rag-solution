@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from govassist.core import config, store
-from govassist.ingest import cli, documents, index, pipeline
+from govassist.ingest import cli, pipeline
 from tests.support.helpers import ROOT
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -41,7 +41,7 @@ def test_sample_kb_has_15_to_30_docs_and_valid_chunks(sample_index):
 
 
 def test_demo_kb_files_exist():
-    names = {p.name for p in config.kb_dir().glob("**/*.md")}
+    names = {p.name for p in config.get_settings().kb_dir.glob("**/*.md")}
     for required in (
         "data-residency-policy.md",
         "ai-governance-policy.md",
@@ -170,7 +170,7 @@ def test_warm_up_opens_the_index_and_reports_its_duration(sample_index, tmp_path
 
 def test_warm_up_without_an_index_only_loads_the_model(tmp_path):
     assert store.warm_up(tmp_path / "nothing") >= 0  # no IndexNotBuiltError
-    assert store._EMBEDDER is not None
+    assert store._EMBEDDINGS is not None
 
 
 # ---- incremental ingestion: only new, changed and removed files ----------------------
@@ -183,9 +183,13 @@ def _kb(tmp_path):
 
 
 def _count_embeds(monkeypatch):
+    from langchain_huggingface import HuggingFaceEmbeddings
+
     embedded = []
-    real = index.embed
-    monkeypatch.setattr(index, "embed", lambda texts: embedded.extend(texts) or real(texts))
+    real = HuggingFaceEmbeddings.embed_documents
+    monkeypatch.setattr(
+        HuggingFaceEmbeddings, "embed_documents", lambda self, texts: embedded.extend(texts) or real(self, texts)
+    )
     return embedded
 
 
@@ -197,11 +201,11 @@ def _sources(chroma):
 def test_a_rerun_with_nothing_changed_embeds_nothing(tmp_path, monkeypatch):
     kb_root, _ = _kb(tmp_path)
     first = pipeline.ingest(kb_root, tmp_path / "c")
-    assert first.rebuilt and first.added == 3
+    assert first.rebuilt and first.added == first.chunks > 0
     embedded = _count_embeds(monkeypatch)
     again = pipeline.ingest(kb_root, tmp_path / "c")
     assert embedded == []
-    assert (again.unchanged, again.added, again.updated, again.removed) == (3, 0, 0, 0)
+    assert (again.rebuilt, again.unchanged, again.added, again.removed) == (False, first.chunks, 0, 0)
     assert again.chunks == first.chunks and again.documents == 3 and again.per_type == {"policy": 3}
 
 
@@ -215,8 +219,9 @@ def test_changed_added_and_removed_files_are_the_only_work(tmp_path, monkeypatch
 
     summary = pipeline.ingest(kb_root, tmp_path / "c")
 
-    assert (summary.updated, summary.added, summary.removed, summary.unchanged) == (1, 1, 1, 1)
-    assert all("Rewritten" in t or "brand new" in t for t in embedded)  # valid_b was not re-embedded
+    assert summary.added == 2  # one chunk each for the rewritten and the new file
+    assert summary.removed >= 2 and summary.unchanged > 0  # old valid_a and valid_c chunks; valid_b kept
+    assert len(embedded) == 2 and all("Rewritten" in t or "brand new" in t for t in embedded)
     assert _sources(tmp_path / "c") == ["new.md", "valid_a.md", "valid_b.md"]
     hits = store.search("Which region does the alpha policy require?", k=1, chroma_dir=tmp_path / "c")
     assert "Rewritten" in hits[0]["text"]  # the old version's chunks are gone
@@ -227,7 +232,7 @@ def test_a_file_that_becomes_empty_is_removed_from_the_index(tmp_path):
     pipeline.ingest(kb_root, tmp_path / "c")
     (kb / "valid_b.md").write_text("", encoding="utf-8")
     summary = pipeline.ingest(kb_root, tmp_path / "c")
-    assert summary.skipped == 1 and summary.removed == 1
+    assert summary.skipped == 1 and summary.removed >= 1
     assert "valid_b.md" not in _sources(tmp_path / "c")
 
 
@@ -236,26 +241,27 @@ def test_a_different_chunking_setup_rebuilds_the_index(tmp_path, monkeypatch):
     pipeline.ingest(kb_root, tmp_path / "c")
     monkeypatch.setattr(config, "CHUNK_MAX_CHARS", 400)
     summary = pipeline.ingest(kb_root, tmp_path / "c")
-    assert summary.rebuilt and summary.added == 3 and summary.unchanged == 0
+    assert summary.rebuilt and summary.added == summary.chunks and summary.unchanged == 0
 
 
 def test_full_flag_rebuilds_even_when_nothing_changed(tmp_path, capsys):
     kb_root, _ = _kb(tmp_path)
     args = ["--kb-dir", str(kb_root), "--chroma-dir", str(tmp_path / "c")]
     cli.main(args)
+    first = pipeline.ingest(kb_root, tmp_path / "c").chunks
+    capsys.readouterr()
     cli.main(args)
-    assert "updated: 0 added, 0 changed, 0 removed, 3 unchanged" in capsys.readouterr().out
+    assert f"updated: 0 chunks added, {first} unchanged, 0 removed" in capsys.readouterr().out
     cli.main(args + ["--full"])
-    assert "rebuilt: 3 added" in capsys.readouterr().out
+    assert f"rebuilt: {first} chunks added, 0 unchanged, 0 removed" in capsys.readouterr().out
 
 
-def test_chunks_carry_path_and_file_hash(tmp_path):
-    kb_root, kb = _kb(tmp_path)
+def test_chunks_carry_their_path_under_the_kb_folder(tmp_path):
+    kb_root, _ = _kb(tmp_path)
     pipeline.ingest(kb_root, tmp_path / "c")
     metas = store.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
     a = [m for m in metas if m["source"] == "valid_a.md"]
     assert {m["path"] for m in a} == {"policies/valid_a.md"}
-    assert {m["file_hash"] for m in a} == {documents.file_hash(kb / "valid_a.md")}
 
 
 # ---- loaders: Markdown, plain text, PDF ----------------------------------------------

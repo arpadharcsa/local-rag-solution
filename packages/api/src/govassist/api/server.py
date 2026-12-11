@@ -22,8 +22,8 @@ Endpoints
     ``{"type": "end"}``
         the run finished. Last line.
 
-The embedding model and the index are loaded once at start-up (``store.warm_up``), so the
-first question does not pay the cold start.
+At start-up the settings in effect are logged, and the embedding model and the index are
+loaded once (``store.warm_up``), so the first question does not pay the cold start.
 """
 
 from __future__ import annotations
@@ -104,7 +104,11 @@ def _in_one_thread(produce: Callable[[], Iterator[Any]]) -> Iterator[Any]:
 # ---------------------------------------------------------------------------- app
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Warm up the embedding model and the index before the first request."""
+    """Log the settings in effect, then warm up the embedding model and the index before the first request.
+
+    Invalid settings raise :class:`config.ConfigError` here, so the API does not start with them.
+    """
+    logger.info("Settings: %s", config.get_settings().model_dump_json())
     try:
         logger.info("Warm-up done in %.2f s", store.warm_up())
     except Exception as exc:  # noqa: BLE001 - a failed warm-up only means a slower first query
@@ -126,7 +130,7 @@ def health() -> JSONResponse:
 @app.get("/llm")
 def llm_status() -> JSONResponse:
     """The LLM in use, or 503 with the reason it is unavailable (see the module docstring)."""
-    model = config.llm_model()
+    model = config.get_settings().llm_model
     try:
         llm.get_llm()
     except llm.LLMUnavailableError as exc:
