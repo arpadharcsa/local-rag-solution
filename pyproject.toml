@@ -5,7 +5,7 @@
 #   govassist-ui      Streamlit frontend
 #
 #   uv sync           # .venv with every member (editable) and the dev tools, from uv.lock
-#   uv run pytest -q
+#   uv run pytest -q   # every test; by kind: tests/unit, tests/integration, tests/e2e, tests/packaging
 
 [project]
 name = "govassist-workspace"
@@ -25,7 +25,7 @@ dev = [
 ]
 
 [tool.uv]
-package = false   # the root only ties the members together; eval/ and loadtest/ run from the tree
+package = false   # the root only ties the members together; benchmarks/ and tests/ run from the tree
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -64,11 +64,9 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Tests are named for the behaviour they check and their fakes are typed by use: no
 # docstring or annotation rules there.
-"tests/*" = ["B011", "D", "ANN"]
-"packages/*/tests/*" = ["B011", "D", "ANN"]
-"conftest.py" = ["D", "ANN"]
+"tests/**" = ["B011", "D", "ANN"]
 "packages/ui/src/govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
-"packages/ui/tests/test_theme.py" = ["E501"]         # embedded design-token JSON
+"tests/unit/ui/test_theme.py" = ["E501"]           # embedded design-token JSON
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -77,7 +75,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["govassist", "eval", "loadtest", "tests"]
+known-first-party = ["govassist", "benchmarks", "tests"]
 
 [tool.mypy]
 # govassist is a namespace package split over the members' src/ folders.
@@ -85,7 +83,7 @@ mypy_path = ["packages/core/src", "packages/ingest/src", "packages/api/src", "pa
 explicit_package_bases = true
 files = [
     "packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src",
-    "eval", "loadtest",
+    "benchmarks",
 ]
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -102,18 +100,25 @@ module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "packages"]
-# importlib: every package has a tests/ folder, so test modules are not imported by
-# folder name; the root conftest.py and tests/helpers.py are shared by all of them.
-addopts = ["--import-mode=importlib"]
+testpaths = ["tests"]
+# importlib: test modules are not imported by folder name, so tests/unit/api and
+# tests/integration/api may hold files of the same name. Results go to reports/tests/ (gitignored).
+addopts = ["--import-mode=importlib", "--junitxml=reports/tests/junit.xml"]
 pythonpath = ["."]
 
 [tool.coverage.run]
 # Folders, not package names: the Streamlit page runs under AppTest without being imported,
 # and only a folder source measures it (or reports it at 0% when no test runs it).
-source = ["packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src", "eval", "loadtest"]
+source = ["packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src", "benchmarks"]
+data_file = "reports/tests/.coverage"
 
 [tool.coverage.report]
 fail_under = 90   # CI fails below this (uv run pytest --cov)
 show_missing = true
 skip_covered = true
+
+[tool.coverage.html]
+directory = "reports/tests/html"   # uv run pytest --cov --cov-report=html
+
+[tool.coverage.xml]
+output = "reports/tests/coverage.xml"

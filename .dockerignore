@@ -19,12 +19,10 @@ __pycache__
 *.pdf
 docs
 tests
-packages/*/tests
-conftest.py
 # not part of any image
 .github
 .coverage*
 .git-blame-ignore-revs
 .pre-commit-config.yaml
-eval
-loadtest
+benchmarks
+reports

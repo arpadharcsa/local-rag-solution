@@ -7,9 +7,6 @@ subgraph, runs a deterministic compliance-check tool, and answers with sources. 
 Streamlit page shows every step. It is built for a ten-minute stakeholder demo at $0
 running cost: a local open-source LLM through Ollama.
 
-![The completed demo: agent steps, answer, sources and the FAIL compliance badge](docs/demo.png)
-
-The 10-minute walkthrough is in [docs/demo-script.md](docs/demo-script.md).
 
 ## Problem
 
@@ -35,8 +32,8 @@ Markdown documents in `data/kb/` (7 ADRs, 7 policies, 5 runbooks).
 
 A plain retrieve-then-answer pipeline fails this problem in specific ways, and each
 agentic step exists for one of them. The ablation runs the 19 evaluation questions with
-one step switched off at a time (`python -m eval.ablation`;
-[eval/ablation.md](eval/ablation.md), with `llama3.2:3b`):
+one step switched off at a time (`python -m benchmarks.eval.ablation`;
+[reports/eval/ablation.md](reports/eval/ablation.md), with `llama3.2:3b`):
 
 | Plain RAG failure | Agentic step | Switched off |
 |---|---|---|
@@ -71,8 +68,8 @@ flowchart LR
     User([User]) --> UI[Streamlit UI :8501]
     UI -- "HTTP: /llm, /ask/stream (NDJSON)" --> API[FastAPI :8000]
     API --> WF[Main workflow StateGraph]
-    Eval[eval.run_eval] --> WF
-    Load[loadtest.run] --> WF
+    Eval[benchmarks.eval.run_eval] --> WF
+    Load[benchmarks.loadtest.run] --> WF
     WF --> RAG[[RAG subgraph: retrieve / grade / rewrite]]
     WF --> CC[Compliance tool + rules.yaml]
     RAG --> VS[(Chroma index, ./.chroma)]
@@ -204,7 +201,7 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
   (and the `ollama pull` command), which the API reports on `GET /llm` and the UI shows.
   Only a working client is cached, so Ollama is probed again until it is ready. The
   production code has no canned answers: the tests inject a deterministic test double
-  (`tests/dummy_llm.py`) behind the same `BaseLLM` interface, so they run with no model.
+  (`tests/support/dummy_llm.py`) behind the same `BaseLLM` interface, so they run with no model.
 - **RAG as a separate subgraph.** Retrieval, grading and bounded query rewriting are one
   reusable module with a two-key contract, so the main workflow only orchestrates and the
   subgraph can be tested and invoked on its own.
@@ -293,22 +290,37 @@ Start Ollama first (see [LLM setup and trade-offs](#llm-setup-and-trade-offs)). 
 `streamlit run packages/ui/src/govassist/ui/app.py`; run it from the repository root so
 Streamlit picks up the theme in `.streamlit/config.toml`.
 
-Tests (a deterministic test-double LLM from `tests/dummy_llm.py`, no network; the UI tests
-drive the real API in-process), lint and type
-check (the CI in `.github/workflows/ci.yml` runs the same three):
+Tests use a deterministic test-double LLM (`tests/support/dummy_llm.py`), so they need no
+model and no network. They live in `tests/`, one folder per kind:
+
+| Folder | What it checks | Real parts |
+| --- | --- | --- |
+| `tests/unit/<package>/` | one module at a time (core, ingest, api, ui, benchmarks) | none: fakes for the index, the API and the LLM |
+| `tests/integration/` | ingestion, the RAG subgraph, the HTTP API, the Streamlit page | Chroma + the embedding model, FastAPI `TestClient`, Streamlit `AppTest` |
+| `tests/e2e/` | the whole workflow on the sample KB (smoke test) | everything except the LLM |
+| `tests/packaging/` | Dockerfile, compose and README against the committed results | the repository files |
+
+Shared fixtures are in `tests/conftest.py`, and test doubles and constants in `tests/support/`. Lint
+and type check run with the tests in CI (`.github/workflows/ci.yml`):
 
 ```bash
-uv run pytest -q
+uv run pytest -q                       # every test
+uv run pytest -q tests/unit            # one kind (seconds, no model download)
+uv run pytest -q --cov                 # with the coverage floor, as in CI
 uv run ruff check . && uv run mypy
 ```
 
-Evaluation and load test (they write the result files quoted below; both call the
-workflow in-process, so they measure the agent, not HTTP; both need the local model):
+Each run writes its results to `reports/tests/` (JUnit `junit.xml`, coverage data;
+`--cov-report=html` adds `reports/tests/html/`). The folder is gitignored.
+
+The evaluation and the load test are benchmarks, not tests. They live in `benchmarks/`, need the
+local model, and call the workflow in-process, so they measure the agent, not HTTP. They write
+the committed result files quoted below to `reports/eval/` and `reports/loadtest/`:
 
 ```bash
-uv run python -m eval.run_eval
-uv run python -m eval.ablation      # one agentic step off at a time
-uv run python -m loadtest.run --queries 100 --concurrency 2 --timeout 300
+uv run python -m benchmarks.eval.run_eval
+uv run python -m benchmarks.eval.ablation      # one agentic step off at a time
+uv run python -m benchmarks.loadtest.run --queries 100 --concurrency 2 --timeout 300
 ```
 
 To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core`,
@@ -343,7 +355,7 @@ Trade-offs of `llama3.2:3b`:
 The compliance verdict never comes from the LLM: the same parameters always give the same verdict.
 
 Behaviour switches (environment variables, read on every run; the ablation in
-`eval/ablation.py` uses them):
+`benchmarks/eval/ablation.py` uses them):
 
 | Variable | Default | Effect when changed |
 |---|---|---|
@@ -357,9 +369,9 @@ Behaviour switches (environment variables, read on every run; the ablation in
 
 ## Evaluation results
 
-`eval/questions.yaml` holds 19 questions: 6 single-topic, 6 multi-topic, 4 compliance and
+`benchmarks/eval/questions.yaml` holds 19 questions: 6 single-topic, 6 multi-topic, 4 compliance and
 3 out-of-scope (topics the knowledge base does not cover). Each runs through
-`workflow.run`. Full report: [eval/results.md](eval/results.md) (and `eval/results.csv`).
+`workflow.run`. Full report: [reports/eval/results.md](reports/eval/results.md) (and `reports/eval/results.csv`).
 
 What is measured, all deterministic:
 
@@ -378,7 +390,7 @@ What is measured, all deterministic:
   from the retrieved chunks); it never changes the scores. "Answers the workflow's own
   check found supported" in the report is `verify_answer`'s verdict.
 
-Committed run, 19 questions, 0 errors: [eval/results.md](eval/results.md) with
+Committed run, 19 questions, 0 errors: [reports/eval/results.md](reports/eval/results.md) with
 **`llama3.2:3b`** on Ollama (an Apple M4): **Overall score: 0.86**. "Before" is the run of
 the code before the agentic changes below (kept for comparison, not committed as a file).
 
@@ -434,13 +446,13 @@ Conclusions:
 
 ## Load-test results
 
-`python -m loadtest.run --queries N --concurrency C`: N queries sampled with replacement
+`python -m benchmarks.loadtest.run --queries N --concurrency C`: N queries sampled with replacement
 from the evaluation questions (seed 42), C worker threads calling `workflow.run`
 in-process. The embedding model and the index are loaded before timing starts
 (`ingest.warm_up()`). Latency statistics cover the successful queries.
 
-Committed run with `llama3.2:3b`: [loadtest/report.md](loadtest/report.md) (and
-`loadtest/report.json`): 100 queries, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, on an Apple
+Committed run with `llama3.2:3b`: [reports/loadtest/report.md](reports/loadtest/report.md) (and
+`reports/loadtest/report.json`): 100 queries, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, on an Apple
 M4 (24 GB). Total duration 561.6 s, 100 successes, 0 errors, throughput 0.18 successful
 queries/s, p50 10.067 s, p95 22.649 s, max 25.715 s. Main bottleneck: **LLM calls**
 (`llm_calls`). "Before" is the code before the optimizations below, on the same machine

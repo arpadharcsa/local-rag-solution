@@ -20,7 +20,7 @@ Environment variables
 ``GOVASSIST_CHROMA_DIR``   index folder, default ``<cwd>/.chroma``
 
 Ablation switches (all on by default; ``0``/``false``/``off``/``no`` turns one off). They
-exist so ``eval/ablation.py`` can measure what each agentic step contributes:
+exist so ``benchmarks/eval/ablation.py`` can measure what each agentic step contributes:
 
 ``DECOMPOSE``              split the question into sub-tasks (off: the question is one sub-task)
 ``MAX_REWRITES``           query rewrites inside the RAG subgraph (0-5), default 2 (0 = none)

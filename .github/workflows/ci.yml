@@ -32,4 +32,11 @@ jobs:
       - name: Type-check
         run: uv run mypy
       - name: Test (fails below the coverage floor in pyproject.toml)
-        run: uv run pytest -q --cov
+        run: uv run pytest -q --cov --cov-report=term --cov-report=xml
+      - name: Keep the test results (JUnit, coverage)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: reports/tests/
+          include-hidden-files: true

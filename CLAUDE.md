@@ -1,10 +1,8 @@
 # CLAUDE.md
 
-@.claude/software-factory.md
-
 ## Project
 
-`pwc` (project_id `64b4cf26-34af-49af-9f47-d7ebb9ad1123`): Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
+Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
 
 ## Conventions
 
@@ -14,15 +12,22 @@
   `core/` (`govassist.core`: `config`, `timing`, `store`), `ingest/` (`govassist.ingest`: pipeline),
   `api/` (`govassist.api`: `llm`, `state`, `workflow`, `rag/`, `compliance/`, `server`),
   `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has
-  `src/govassist/<name>/` and `tests/`. Root: `data/kb/`, `eval/`, `loadtest/`, `tests/` (cross-cutting
-  tests + `helpers.py`), `conftest.py` (shared fixtures).
+  `src/govassist/<name>/`. Root: `data/kb/`, `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real
+  model, not pytest), `reports/` (`eval/`, `loadtest/`: committed benchmark results; `tests/`: gitignored
+  JUnit + coverage).
+- Tests live only in the root `tests/`, one folder per kind: `unit/<package>/` (one module, fakes only: no index,
+  embedding model, server or subprocess), `integration/` (real Chroma + embeddings, FastAPI `TestClient`,
+  Streamlit `AppTest`, subprocess), `e2e/` (whole workflow on the sample KB), `packaging/` (Dockerfile, compose,
+  README). `tests/conftest.py` holds the shared fixtures, `tests/support/` the test double and constants. A new
+  test goes in the folder of the most real part it uses.
 - Dependencies: `uv add --package govassist-<member> <dep>` (dev tools: `uv add --dev`); commit `uv.lock`.
-- Test: `uv run pytest -q` (`--cov` enforces the coverage floor; the root `conftest.py` injects the test-double `tests/dummy_llm.py`, no network). Lint: `uv run ruff check .`;
+- Test: `uv run pytest -q` (one kind: `uv run pytest -q tests/unit`; `--cov` enforces the coverage floor;
+  `tests/conftest.py` injects the test-double `tests/support/dummy_llm.py`, no network). Lint: `uv run ruff check .`;
   format: `uv run ruff format .`; types: `uv run mypy` (config in the root `pyproject.toml`, all run
   in CI; `pre-commit install` runs them before each commit).
 - Run: `uv sync`, `uv run python -m govassist.ingest`, `uv run uvicorn govassist.api.server:app --port 8000`,
-  then `uv run govassist-ui`. Docker: `docker compose up -d --build` (ingest job -> api -> ui).
-- Branching: tasks use the execution plan's source and target branches; commits carry a `Task: EPIC-NNN#<n>` trailer.
+  then `uv run govassist-ui`. Benchmarks: `uv run python -m benchmarks.eval.run_eval`,
+  `uv run python -m benchmarks.loadtest.run`. Docker: `docker compose up -d --build` (ingest job -> api -> ui).
 
 ## Engineering approach
 
@@ -48,7 +53,7 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
 - *Open/closed*: extend by adding an implementation (e.g. a new `BaseLLM` provider behind `get_llm()`), not by
   growing `if provider == ...` chains across the codebase.
 - *Liskov substitution*: every implementation of an interface honours its contract; the test-double LLM
-  (`tests/dummy_llm.py`) must be a drop-in for real providers, so tests stay meaningful.
+  (`tests/support/dummy_llm.py`) must be a drop-in for real providers, so tests stay meaningful.
 - *Interface segregation*: keep interfaces small; a caller depends only on the methods it uses
   (`typing.Protocol` for narrow seams).
 - *Dependency inversion*: core logic depends on abstractions and receives its collaborators (LLM, vector store,
