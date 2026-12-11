@@ -1,4 +1,5 @@
 """USR-002-02: deterministic compliance-check tool and its rules file."""
+
 import copy
 from pathlib import Path
 

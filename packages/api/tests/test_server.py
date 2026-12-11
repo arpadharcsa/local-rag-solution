@@ -1,4 +1,5 @@
 """HTTP API (govassist.api.server): health, LLM status, /ask and the NDJSON /ask/stream."""
+
 from __future__ import annotations
 
 import json
@@ -37,10 +38,29 @@ def test_health_is_503_without_an_index(monkeypatch, tmp_path):
     assert response.json()["status"] == "no_index"
 
 
-def test_llm_reports_the_dummy_mode(client):
-    body = client.get("/llm").json()
-    assert body["mode"] == "dummy" and body["provider"] == "dummy"
-    assert body["model"]
+def test_llm_reports_the_available_model(client):
+    response = client.get("/llm")
+
+    assert response.status_code == 200
+    assert response.json() == {"available": True, "model": "llama3.2:3b"}
+
+
+def test_llm_reports_503_with_the_reason_when_ollama_is_not_ready(client, monkeypatch):
+    from govassist.api import llm
+
+    def unavailable(model, base_url):
+        raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
+
+    monkeypatch.setattr(llm, "_connect", unavailable)
+
+    response = client.get("/llm")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "available": False,
+        "model": "llama3.2:3b",
+        "error": "Ollama is unreachable at http://localhost:11434 (refused).",
+    }
 
 
 def test_stream_sends_every_workflow_update_then_end(client):
@@ -51,13 +71,13 @@ def test_stream_sends_every_workflow_update_then_end(client):
     updates = events[:-1]
     assert all(e["type"] == "update" for e in updates)
     assert [e["node"] for e in updates if e["node"] != "research_subtask"] == [
-        n for n in expected if n != "research_subtask"  # parallel branches may finish in any order
+        n
+        for n in expected
+        if n != "research_subtask"  # parallel branches may finish in any order
     ]
     assert sorted(e["node"] for e in updates) == sorted(expected)
 
-    final: dict = {}
-    for e in updates:
-        server.merge_update(final, e["data"])
+    final = {key: value for e in updates for key, value in e["data"].items()}  # the last value of each key
     assert final["answer"] == workflow.run(DEMO_QUESTION)["answer"]
     assert final["compliance_result"]["status"] == "fail"
     assert final["sources"] and all("label" in s for s in final["sources"])
@@ -79,10 +99,10 @@ def test_stream_subtask_indices_arrive_as_string_keys(client):
         assert set(e["data"]["attempts"]) == set(e["data"]["results"])
 
 
-def test_stream_error_is_the_last_line_and_names_the_running_node(client, monkeypatch):
+def test_stream_error_is_the_last_line_and_names_the_failed_node(client, monkeypatch):
     def failing(question):
         yield {"decompose": {"subtasks": ["a"], "steps": [{"name": "decompose", "detail": "", "status": "done"}]}}
-        raise RuntimeError("Ollama went away")
+        raise workflow.NodeFailedError("extract_compliance_params", RuntimeError("Ollama went away"))
 
     monkeypatch.setattr(workflow, "stream", failing)
     events = _events(client, "anything")
@@ -91,13 +111,29 @@ def test_stream_error_is_the_last_line_and_names_the_running_node(client, monkey
     assert events[-1]["failed_node"] == "extract_compliance_params"
 
 
-def test_running_node_follows_the_completeness_route():
-    assert server.running_node(None, {}) == "decompose"
-    assert server.running_node("synthesize_answer", {}) == "verify_answer"
-    # every sub-task answered, no compliance parameters -> straight to the answer
-    state = {"subtasks": ["a"], "results": {0: {"no_relevant_sources": False}}, "attempts": {0: 1},
-             "compliance_params": {}}
-    assert server.running_node("check_completeness", state) == "synthesize_answer"
+def test_a_failure_outside_any_node_is_reported_as_the_workflow(client, monkeypatch):
+    def failing(question):
+        raise RuntimeError("recursion limit")
+        yield  # a generator, as workflow.stream is
+
+    monkeypatch.setattr(workflow, "stream", failing)
+    (event,) = _events(client, "anything")
+    assert event == {"type": "error", "message": "RuntimeError: recursion limit", "failed_node": "workflow"}
+
+
+def test_a_real_node_failure_names_that_node(client, monkeypatch):
+    from tests.dummy_llm import DummyLLM
+
+    class FailingAnswerLLM(DummyLLM):
+        def _complete(self, prompt_kind, prompt):
+            if prompt_kind == "answer":
+                raise ConnectionError("Ollama went away")
+            return super()._complete(prompt_kind, prompt)
+
+    monkeypatch.setattr(workflow.nodes, "get_llm", FailingAnswerLLM)
+    event = _events(client, DEMO_QUESTION)[-1]
+    assert event["message"] == "ConnectionError: Ollama went away"
+    assert event["failed_node"] == "synthesize_answer"
 
 
 def test_ask_returns_the_final_state(client):

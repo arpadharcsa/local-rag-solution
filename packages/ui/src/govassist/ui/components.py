@@ -4,6 +4,7 @@ Each helper returns an HTML fragment; the page renders it with
 ``st.markdown(html, unsafe_allow_html=True)``. Every value is HTML-escaped, and every
 status carries an icon plus a word, never colour alone.
 """
+
 from __future__ import annotations
 
 from html import escape

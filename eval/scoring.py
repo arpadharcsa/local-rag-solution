@@ -15,6 +15,7 @@ Separate metrics, never mixed into the score:
 * retrieval (one node): hit@k, recall@k and reciprocal rank of the expected source files
   in a ranked list of retrieved chunks.
 """
+
 from __future__ import annotations
 
 import re
@@ -28,6 +29,7 @@ SOURCE_WEIGHT = 0.5
 
 
 def keyword_fraction(answer: str, keywords: list[str]) -> float:
+    """The share of expected keywords the answer contains (case-insensitive)."""
     if not keywords:
         return 0.0
     text = (answer or "").lower()
@@ -35,6 +37,7 @@ def keyword_fraction(answer: str, keywords: list[str]) -> float:
 
 
 def source_fraction(cited_sources: Iterable[str], expected_sources: list[str]) -> float:
+    """The share of expected source files the answer cites."""
     if not expected_sources:
         return 0.0
     cited = set(cited_sources)
@@ -52,6 +55,7 @@ def score_answer(
     expected_keywords: list[str],
     expected_sources: list[str],
 ) -> dict[str, float]:
+    """Keyword, source and weighted overall score of one in-scope answer."""
     keyword_score = keyword_fraction(answer, expected_keywords)
     source_score = source_fraction(cited_sources, expected_sources)
     return {
@@ -73,6 +77,7 @@ def abstained(answer: str, cited_sources: Iterable[str]) -> bool:
 
 
 def out_of_scope_score(answer: str, cited_sources: Iterable[str]) -> float:
+    """1.0 when an out-of-scope question was correctly abstained from, else 0.0."""
     return 1.0 if abstained(answer, cited_sources) else 0.0
 
 
@@ -91,8 +96,9 @@ def actual_verdict(compliance_result: dict[str, Any] | None) -> tuple[str, list[
     return result["status"], [r["rule_id"] for r in result.get("results", []) if not r["passed"]]
 
 
-def verdict_correct(compliance_result: dict[str, Any] | None, expected_verdict: str,
-                    expected_failed_rules: Sequence[str] | None = None) -> bool:
+def verdict_correct(
+    compliance_result: dict[str, Any] | None, expected_verdict: str, expected_failed_rules: Sequence[str] | None = None
+) -> bool:
     """The status matches and, when given, the failed rules match exactly (order ignored)."""
     status, failed = actual_verdict(compliance_result)
     if status != expected_verdict:

@@ -3,6 +3,7 @@
 ``workflow.run`` is replaced by fakes (QA strategy: test the maths and the timeout with
 a fake, not with real threads over the real workflow).
 """
+
 import json
 import re
 import threading
@@ -51,8 +52,15 @@ def test_latency_summary_and_throughput():
 
 
 def test_stage_breakdown_maps_workflow_timings_to_the_four_stages():
-    timings = {"decompose": 1.0, "retrieval": 0.2, "llm.decompose": 0.5, "llm.answer": 6.0,
-               "llm.grade": 0.5, "synthesize_answer": 1.0, "research_subtask": 0.4}
+    timings = {
+        "decompose": 1.0,
+        "retrieval": 0.2,
+        "llm.decompose": 0.5,
+        "llm.answer": 6.0,
+        "llm.grade": 0.5,
+        "synthesize_answer": 1.0,
+        "research_subtask": 0.4,
+    }
     assert stats.stage_breakdown(timings) == {
         "decomposition": 1.0,
         "retrieval": 0.2,
@@ -64,9 +72,7 @@ def test_stage_breakdown_maps_workflow_timings_to_the_four_stages():
 def test_stage_averages_and_bottleneck():
     runs = [TIMINGS, {"decompose": 3.0, "retrieval": 0.4, "llm.answer": 8.0, "synthesize_answer": 1.0}]
     averages = stats.stage_averages(runs)
-    assert averages == pytest.approx(
-        {"decomposition": 2.0, "retrieval": 0.3, "llm_calls": 7.0, "synthesis": 1.0}
-    )
+    assert averages == pytest.approx({"decomposition": 2.0, "retrieval": 0.3, "llm_calls": 7.0, "synthesis": 1.0})
     assert stats.bottleneck(averages) == "llm_calls"
     assert stats.bottleneck({}) is None
 
@@ -216,9 +222,9 @@ def test_failures_are_listed_in_the_report(tmp_path):
 def test_committed_report_names_a_bottleneck_and_one_or_two_suggestions():
     text = (ROOT / "loadtest" / "report.md").read_text(encoding="utf-8")
     assert re.search(r"Main bottleneck: \*\*(Decomposition|Retrieval|LLM calls|Synthesis)\*\*", text)
-    assert "LLM mode:" in text
+    assert "LLM model:" in text
     start = text.index(loadtest.SUGGESTIONS_START) + len(loadtest.SUGGESTIONS_START)
-    block = text[start:text.index(loadtest.SUGGESTIONS_END)]
+    block = text[start : text.index(loadtest.SUGGESTIONS_END)]
     suggestions = [line for line in block.splitlines() if re.match(r"\s*(?:[-*]|\d+\.)\s+\S", line)]
     assert 1 <= len(suggestions) <= 2
     report = json.loads((ROOT / "loadtest" / "report.json").read_text(encoding="utf-8"))
@@ -245,7 +251,6 @@ def test_injected_run_fn_is_not_warmed_up(tmp_path, monkeypatch):
     assert "Warm-up" not in md.read_text(encoding="utf-8")
 
 
-
 # ------------------------------------------- LLM calls by kind (bottleneck depth)
 def test_llm_breakdown_averages_calls_and_seconds_per_kind():
     timings = [{"llm.grade": 4.0, "llm.answer": 6.0, "retrieval": 0.1}, {"llm.grade": 2.0, "llm.answer": 8.0}]
@@ -259,8 +264,12 @@ def test_llm_breakdown_averages_calls_and_seconds_per_kind():
 
 def test_report_lists_llm_calls_by_kind_and_subtasks_per_query(tmp_path):
     def run(question):
-        return {"answer": "ok", "subtasks": ["a", "b"], "timings": dict(TIMINGS),
-                "call_counts": {"llm.answer": 1, "retrieval": 3}}
+        return {
+            "answer": "ok",
+            "subtasks": ["a", "b"],
+            "timings": dict(TIMINGS),
+            "call_counts": {"llm.answer": 1, "retrieval": 3},
+        }
 
     md, js = tmp_path / "report.md", tmp_path / "report.json"
     loadtest.main(["--queries", "50", "--out", str(md), "--json", str(js)], run_fn=run)

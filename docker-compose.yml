@@ -1,23 +1,31 @@
-# GovAssist on one host: ingest (one-shot) -> api (:8000) -> ui (:8501).
-#   Dummy LLM only (no model, instant start):  LLM_PROVIDER=dummy docker compose up -d --build
-#   Real local LLM in a container:             docker compose --profile llm up -d --build
-#   Ollama already running on this machine:    OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
-# `ingest` brings the index in the shared volume up to date and exits; `api` starts once it
-# succeeded, `ui` once the API is healthy. Re-run ingestion after editing data/kb:
+# GovAssist on one host, with its own LLM: ollama (+ one-shot model pull) and ingest (one-shot)
+# -> api (:8000) -> ui (:8501). Start everything:  docker compose up -d --build
+# `ingest` brings the index in the shared volume up to date and exits, `ollama-pull` pulls
+# the model into the ollama volume and exits (about 2 GB on first start); `api` starts once
+# both succeeded, `ui` once the API is healthy. Re-run ingestion after editing data/kb:
 #   docker compose run --rm ingest
-# If Ollama cannot be reached the API falls back to the dummy LLM (the UI shows a warning);
-# it probes Ollama again every 30 s (OLLAMA_REPROBE_SECONDS), so it switches to the local
-# model on its own once the `llm` profile has pulled it.
-# No secrets in this file.
+# The API uses only the `ollama` service; it never calls an Ollama outside this stack.
+# If Ollama stops later, the UI shows "LLM: unavailable" and questions fail until it is back.
+# No secrets in this file. Healthchecks live in the Dockerfile (one definition per image).
+# The app containers run as a non-root user with a read-only root filesystem, no Linux
+# capabilities and no privilege escalation; they write only to the index volume and /tmp.
+# An index volume created by an older, root-run image is owned by root: recreate it once
+# with `docker compose down -v` (the ingest job rebuilds it).
+
+x-hardened: &hardened
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 x-backend-env: &backend-env
-  LLM_PROVIDER: ${LLM_PROVIDER:-ollama}   # ollama | dummy
   LLM_MODEL: ${LLM_MODEL:-llama3.2:3b}
-  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+  OLLAMA_BASE_URL: http://ollama:11434
   GOVASSIST_CHROMA_DIR: /app/.chroma
 
 services:
   ingest:
+    <<: *hardened
     image: ${INGEST_IMAGE:-govassist-ingest:local}
     build:
       context: .
@@ -30,32 +38,25 @@ services:
     restart: "no"
 
   api:
+    <<: *hardened
     image: ${API_IMAGE:-govassist-api:local}
     build:
       context: .
       target: api
     environment: *backend-env
-    extra_hosts:
-      - "host.docker.internal:host-gateway"   # reach an Ollama on the Docker host (Linux too)
     depends_on:
       ingest:
         condition: service_completed_successfully
-      ollama:                      # only with the `llm` profile; without it the API starts alone
-        condition: service_started
-        required: false
+      ollama-pull:                 # the model is pulled, so the API never starts without its LLM
+        condition: service_completed_successfully
     volumes:
       - chroma_data:/app/.chroma
     expose:
       - "8000"                     # reachable by the ui; not published on the host
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=3)"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 60s
 
   ui:
+    <<: *hardened
     image: ${UI_IMAGE:-govassist:local}
     build:
       context: .
@@ -68,16 +69,9 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
 
   ollama:
-    image: ollama/ollama:0.32.14   # pinned; bump deliberately
-    profiles: ["llm"]
+    image: ollama/ollama:0.32.14@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad   # pinned by digest; Dependabot proposes updates
     environment:
       # Default 1 = one request at a time: parallel sub-tasks and concurrent users queue.
       # 4 = up to 4 requests decoded together (more KV-cache memory; see README load test).
@@ -93,8 +87,7 @@ services:
 
   # One-shot: pulls the model into the ollama volume, then exits.
   ollama-pull:
-    image: ollama/ollama:0.32.14
-    profiles: ["llm"]
+    image: ollama/ollama:0.32.14@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad
     depends_on:
       ollama:
         condition: service_healthy

@@ -16,6 +16,7 @@ rules against the expected ones), abstention on out-of-scope questions and false
 abstentions on in-scope ones, seconds per question, and a retrieval-only evaluation of
 one node, the RAG subgraph, next to plain vector search and the full workflow.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -39,6 +40,7 @@ from eval.scoring import (
     score_answer,
     verdict_correct,
 )
+from govassist.core.store import RetrievedChunk
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +52,24 @@ OUT_OF_SCOPE = "out-of-scope"
 COMPLIANCE = "compliance"
 CATEGORIES = ("single-topic", "multi-topic", COMPLIANCE, OUT_OF_SCOPE)
 VERDICTS = ("pass", "fail")
-CSV_FIELDS = ("id", "category", "keyword_score", "source_score", "score", "verdict", "verdict_ok",
-              "abstained", "verified", "judge", "seconds", "cited_sources", "error")
+CSV_FIELDS = (
+    "id",
+    "category",
+    "keyword_score",
+    "source_score",
+    "score",
+    "verdict",
+    "verdict_ok",
+    "abstained",
+    "verified",
+    "judge",
+    "seconds",
+    "cited_sources",
+    "error",
+)
 
 RunFn = Callable[[str], dict[str, Any]]
-SearchFn = Callable[[str], list[dict[str, Any]]]
+SearchFn = Callable[[str], list[RetrievedChunk]]
 
 
 # ------------------------------------------------------------------ question set
@@ -64,29 +79,44 @@ def load_questions(path: Path = QUESTIONS_PATH) -> list[dict[str, Any]]:
     if not isinstance(items, list) or not items:
         raise ValueError(f"{path}: expected a non-empty list of questions")
     for item in items:
-        qid = item.get("id", "?") if isinstance(item, dict) else "?"
-        if not isinstance(item, dict) or not str(item.get("question", "")).strip():
-            raise ValueError(f"{qid}: missing question")
-        category = item.get("category")
-        if category not in CATEGORIES:
-            raise ValueError(f"{qid}: category must be one of {', '.join(CATEGORIES)}")
-        if category == OUT_OF_SCOPE:
-            if item.get("expected_sources"):
-                raise ValueError(f"{qid}: an out-of-scope question has no expected sources")
-            continue
-        keywords = item.get("expected_keywords")
-        if not keywords:
-            raise ValueError(f"{qid}: needs at least one expected keyword")
-        if not all(isinstance(k, str) and k.strip() for k in keywords):
-            raise ValueError(f"{qid}: expected keywords must be non-empty strings (quote any with ': ')")
-        if not item.get("expected_sources"):
-            raise ValueError(f"{qid}: needs at least one expected source")
-        if category == COMPLIANCE:
-            if item.get("expected_verdict") not in VERDICTS:
-                raise ValueError(f"{qid}: expected_verdict must be one of {', '.join(VERDICTS)}")
-            if not isinstance(item.get("expected_failed_rules", []), list):
-                raise ValueError(f"{qid}: expected_failed_rules must be a list")
+        _validate_item(item)
     return items
+
+
+def _validate_item(item: object) -> None:
+    """Raise ValueError when one evaluation item is malformed."""
+    qid = item.get("id", "?") if isinstance(item, dict) else "?"
+    if not isinstance(item, dict) or not str(item.get("question", "")).strip():
+        raise ValueError(f"{qid}: missing question")
+    category = item.get("category")
+    if category not in CATEGORIES:
+        raise ValueError(f"{qid}: category must be one of {', '.join(CATEGORIES)}")
+    if category == OUT_OF_SCOPE:
+        if item.get("expected_sources"):
+            raise ValueError(f"{qid}: an out-of-scope question has no expected sources")
+        return
+    _validate_expectations(qid, item)
+    if category == COMPLIANCE:
+        _validate_compliance(qid, item)
+
+
+def _validate_expectations(qid: str, item: dict[str, Any]) -> None:
+    """An in-scope item needs expected keywords and expected sources."""
+    keywords = item.get("expected_keywords")
+    if not keywords:
+        raise ValueError(f"{qid}: needs at least one expected keyword")
+    if not all(isinstance(k, str) and k.strip() for k in keywords):
+        raise ValueError(f"{qid}: expected keywords must be non-empty strings (quote any with ': ')")
+    if not item.get("expected_sources"):
+        raise ValueError(f"{qid}: needs at least one expected source")
+
+
+def _validate_compliance(qid: str, item: dict[str, Any]) -> None:
+    """A compliance item needs an expected verdict and, optionally, a list of failed rules."""
+    if item.get("expected_verdict") not in VERDICTS:
+        raise ValueError(f"{qid}: expected_verdict must be one of {', '.join(VERDICTS)}")
+    if not isinstance(item.get("expected_failed_rules", []), list):
+        raise ValueError(f"{qid}: expected_failed_rules must be a list")
 
 
 # ---------------------------------------------------------------- answer level
@@ -102,9 +132,10 @@ def _judge_prompt(question: str, answer: str, state: dict[str, Any]) -> str:
 def _judge(question: str, answer: str, state: dict[str, Any]) -> str:
     """Optional LLM-as-judge: "yes" when the LLM finds the answer faithful to its sources."""
     from govassist.api.llm import get_llm
+    from govassist.api.llm_output import is_yes
 
     verdict = get_llm().invoke("judge", _judge_prompt(question, answer, state))
-    return "yes" if verdict.strip().lower().startswith("yes") else "no"
+    return "yes" if is_yes(verdict) else "no"
 
 
 def _yes_no(flag: bool) -> str:
@@ -112,6 +143,7 @@ def _yes_no(flag: bool) -> str:
 
 
 def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) -> dict[str, Any]:
+    """Run one evaluation item and score it; a failing run scores 0 with the error recorded."""
     out_of_scope = item["category"] == OUT_OF_SCOPE
     row: dict[str, Any] = {
         "id": item["id"],
@@ -131,7 +163,7 @@ def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) 
     start = time.perf_counter()
     try:
         state = run_fn(item["question"])
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a failing question scores 0, the rest still run
         logger.warning("%s failed: %s: %s", item["id"], type(exc).__name__, exc)
         row["error"] = f"{type(exc).__name__}: {exc}"
         return row
@@ -142,8 +174,9 @@ def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) 
     row["cited_sources"] = " ".join(files)
     if item["category"] == COMPLIANCE:
         row["verdict"] = actual_verdict(state.get("compliance_result"))[0]
-        row["verdict_ok"] = _yes_no(verdict_correct(
-            state.get("compliance_result"), item["expected_verdict"], item.get("expected_failed_rules")))
+        row["verdict_ok"] = _yes_no(
+            verdict_correct(state.get("compliance_result"), item["expected_verdict"], item.get("expected_failed_rules"))
+        )
     if not answer:
         row["error"] = "empty answer"
         return row
@@ -158,17 +191,21 @@ def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) 
     if judge:
         try:
             row["judge"] = _judge(item["question"], answer, state)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the optional judge never fails a row
             row["judge"] = f"error: {type(exc).__name__}"
     return row
 
 
 def evaluate(items: list[dict[str, Any]], run_fn: RunFn, judge: bool = False) -> list[dict[str, Any]]:
+    """Evaluate every item in order, printing one progress line per question."""
     rows = []
     for item in items:
         row = evaluate_question(item, run_fn, judge)
-        print(f"{row['id']}: {row['score']:.2f} ({row['seconds']:.1f} s)"
-              f"{'  (' + row['error'] + ')' if row['error'] else ''}", flush=True)
+        print(
+            f"{row['id']}: {row['score']:.2f} ({row['seconds']:.1f} s)"
+            f"{'  (' + row['error'] + ')' if row['error'] else ''}",
+            flush=True,
+        )
         rows.append(row)
     return rows
 
@@ -178,11 +215,18 @@ def _mean(values: list[float]) -> float:
 
 
 def overall(rows: list[dict[str, Any]]) -> float:
+    """The mean score of every row."""
     return _mean([r["score"] for r in rows])
 
 
 def _category_means(rows: list[dict[str, Any]]) -> dict[str, float]:
-    return {c: _mean(s) for c in CATEGORIES if (s := [r["score"] for r in rows if r["category"] == c])}
+    """Mean score per category, for the categories that have rows."""
+    means = {}
+    for category in CATEGORIES:
+        scores = [row["score"] for row in rows if row["category"] == category]
+        if scores:
+            means[category] = _mean(scores)
+    return means
 
 
 def _count(rows: list[dict[str, Any]], key: str) -> tuple[int, int]:
@@ -192,6 +236,7 @@ def _count(rows: list[dict[str, Any]], key: str) -> tuple[int, int]:
 
 
 def summary_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The report's headline metrics; counts are ``(yes, measured)`` pairs."""
     in_scope = [r for r in rows if r["category"] != OUT_OF_SCOPE]
     oos = [r for r in rows if r["category"] == OUT_OF_SCOPE]
     return {
@@ -223,7 +268,7 @@ def evaluate_retrieval(items: list[dict[str, Any]], search_fn: SearchFn, rag_fn:
             ranked = [d["metadata"]["source"] for d in search_fn(item["question"])]
             out = rag_fn(item["question"])
             kept = [d["metadata"]["source"] for d in out["documents"]]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - recorded per question, the rest still run
             logger.warning("%s retrieval failed: %s: %s", item["id"], type(exc).__name__, exc)
             row["error"] = f"{type(exc).__name__}: {exc}"
             rows.append(row)
@@ -273,13 +318,21 @@ def _fmt(value: float | None) -> str:
 
 
 def format_table(rows: list[dict[str, Any]], judge: bool = False) -> str:
+    """The per-question results as a Markdown table."""
     header = ["ID", "Category", "Keywords", "Sources", "Score", "Verdict", "Abstained"]
     header += (["Judge"] if judge else []) + ["Seconds", "Error"]
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for r in rows:
         verdict = f"{r['verdict']} ({'ok' if r['verdict_ok'] == 'yes' else 'wrong'})" if r["verdict"] else ""
-        cells = [r["id"], r["category"], _fmt(r["keyword_score"]), _fmt(r["source_score"]), f"{r['score']:.2f}",
-                 verdict, r["abstained"]]
+        cells = [
+            r["id"],
+            r["category"],
+            _fmt(r["keyword_score"]),
+            _fmt(r["source_score"]),
+            f"{r['score']:.2f}",
+            verdict,
+            r["abstained"],
+        ]
         cells += [r["judge"]] if judge else []
         cells += [f"{r['seconds']:.1f}", r["error"].replace("|", "/")]
         lines.append("| " + " | ".join(cells) + " |")
@@ -292,6 +345,7 @@ def _ratio(pair: tuple[int, int]) -> str:
 
 
 def format_summary(rows: list[dict[str, Any]], judge: bool = False) -> str:
+    """The headline metrics as a Markdown table."""
     m = summary_metrics(rows)
     score, n_in = m["in_scope"]
     lines = [
@@ -312,15 +366,17 @@ def format_summary(rows: list[dict[str, Any]], judge: bool = False) -> str:
     return "\n".join(lines)
 
 
-def render_results(rows: list[dict[str, Any]], mode: str, judge: bool = False,
-                   retrieval: list[dict[str, Any]] | None = None) -> str:
+def render_results(
+    rows: list[dict[str, Any]], model: str, judge: bool = False, retrieval: list[dict[str, Any]] | None = None
+) -> str:
+    """The whole ``results.md`` report."""
     errors = sum(1 for r in rows if r["error"])
     by_category = ", ".join(f"{c} {m:.2f}" for c, m in _category_means(rows).items())
     lines = [
         "# Evaluation results",
         "",
         f"- Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
-        f"- LLM mode: {mode}",
+        f"- LLM model: {model}",
         f"- Questions: {len(rows)} ({errors} with an error)",
         "- Score per in-scope question: 0.5 x expected keywords found in the answer"
         " + 0.5 x expected sources cited (case-insensitive, deterministic)",
@@ -354,9 +410,16 @@ def render_results(rows: list[dict[str, Any]], mode: str, judge: bool = False,
     return "\n".join(lines)
 
 
-def write_results(rows: list[dict[str, Any]], md_path: Path, csv_path: Path, mode: str, judge: bool,
-                  retrieval: list[dict[str, Any]] | None = None) -> None:
-    Path(md_path).write_text(render_results(rows, mode, judge, retrieval), encoding="utf-8")
+def write_results(
+    rows: list[dict[str, Any]],
+    md_path: Path,
+    csv_path: Path,
+    model: str,
+    judge: bool,
+    retrieval: list[dict[str, Any]] | None = None,
+) -> None:
+    """Write the Markdown report and the CSV of per-question rows."""
+    Path(md_path).write_text(render_results(rows, model, judge, retrieval), encoding="utf-8")
     with Path(csv_path).open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         writer.writeheader()
@@ -365,10 +428,10 @@ def write_results(rows: list[dict[str, Any]], md_path: Path, csv_path: Path, mod
 
 
 # ----------------------------------------------------------------------- CLI
-def _llm_mode() -> str:
+def _llm_model() -> str:
     from govassist.api.llm import get_llm
 
-    return get_llm().mode
+    return get_llm().model
 
 
 def _warm_up() -> None:
@@ -383,7 +446,7 @@ def _workflow_run(question: str) -> dict[str, Any]:
     return workflow.run(question)
 
 
-def _search(question: str) -> list[dict[str, Any]]:
+def _search(question: str) -> list[RetrievedChunk]:
     from govassist.core import config
     from govassist.core.store import search
 
@@ -397,6 +460,7 @@ def _rag(question: str) -> dict[str, Any]:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Command-line options of ``python -m eval.run_eval``."""
     parser = argparse.ArgumentParser(prog="python -m eval.run_eval", description=__doc__.split("\n")[0])
     parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="evaluation set (YAML)")
     parser.add_argument("--out", type=Path, default=RESULTS_MD, help="Markdown results file")
@@ -406,13 +470,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None, run_fn: RunFn | None = None,
-         search_fn: SearchFn | None = None, rag_fn: RunFn | None = None) -> int:
-    """Run the evaluation. With an injected ``run_fn`` (tests) the retrieval part runs
-    only when ``search_fn`` and ``rag_fn`` are injected too."""
+def main(
+    argv: list[str] | None = None,
+    run_fn: RunFn | None = None,
+    search_fn: SearchFn | None = None,
+    rag_fn: RunFn | None = None,
+) -> int:
+    """Run the evaluation and write the reports.
+
+    With an injected ``run_fn`` (tests) the retrieval part runs only when ``search_fn`` and
+    ``rag_fn`` are injected too.
+    """
     args = parse_args(argv)
     items = load_questions(args.questions)
-    mode = _llm_mode()
+    model = _llm_model()
     if run_fn is None:  # the real workflow: pay the cold start before the first timed question
         _warm_up()
         run_fn, search_fn, rag_fn = _workflow_run, search_fn or _search, rag_fn or _rag
@@ -420,13 +491,13 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None,
     retrieval = None
     if not args.no_retrieval and search_fn is not None and rag_fn is not None:
         retrieval = evaluate_retrieval(items, search_fn, rag_fn)
-    write_results(rows, args.out, args.csv, mode, args.judge, retrieval)
+    write_results(rows, args.out, args.csv, model, args.judge, retrieval)
     print()
     print(format_summary(rows, args.judge))
     if retrieval:
         print()
         print(format_retrieval(retrieval, rows))
-    print(f"\nOverall score: {overall(rows):.2f} ({len(rows)} questions, LLM mode: {mode})")
+    print(f"\nOverall score: {overall(rows):.2f} ({len(rows)} questions, LLM model: {model})")
     print(f"Results written to {args.out} and {args.csv}")
     return 0
 

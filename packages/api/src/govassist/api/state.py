@@ -1,8 +1,17 @@
 """State schema of the main workflow (see :mod:`govassist.api.workflow` for the contract)."""
+
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, TypedDict, TypeVar
+
+from govassist.core.store import RetrievedChunk
+
+from .rag.state import RagStep
+
+K = TypeVar("K")
+V = TypeVar("V")
+Number = TypeVar("Number", int, float)
 
 
 class StepRecord(TypedDict):
@@ -28,20 +37,29 @@ class SubtaskResult(TypedDict):
 
     subtask: str
     query: str  # the question sent to the RAG subgraph (broadened on a retry)
-    documents: list[dict[str, Any]]
+    documents: list[RetrievedChunk]
     rewrites_used: int
     no_relevant_sources: bool
-    rag_steps: list[dict[str, str]]  # the RAG subgraph's own steps (retrieve, grade, rewrite), in order
+    rag_steps: list[RagStep]  # the RAG subgraph's own steps (retrieve, grade, rewrite), in order
 
 
-def merge_dicts(left: dict | None, right: dict | None) -> dict:
+class RuleEvidence(RetrievedChunk):
+    """A chunk from a document an evaluated compliance rule comes from."""
+
+    rule_ids: list[str]  # the evaluated rules that cite this document
+
+
+def merge_dicts(left: dict[K, V] | None, right: dict[K, V] | None) -> dict[K, V]:
     """Reducer: parallel research branches each add their own sub-task's entry."""
     return {**(left or {}), **(right or {})}
 
 
-def merge_totals(left: dict | None, right: dict | None) -> dict:
-    """Reducer for ``timings`` / ``call_counts``: every node writes the run's running
-    totals, which only grow, so the per-key maximum is the latest total."""
+def merge_totals(left: dict[str, Number] | None, right: dict[str, Number] | None) -> dict[str, Number]:
+    """Reducer for ``timings`` / ``call_counts``: the per-key maximum.
+
+    Every node writes the run's running totals, which only grow, so the maximum is the
+    latest total.
+    """
     merged = dict(left or {})
     for key, value in (right or {}).items():
         merged[key] = max(merged.get(key, value), value)
@@ -57,13 +75,15 @@ class ResearchTask(TypedDict):
 
 
 class WorkflowState(TypedDict, total=False):
+    """The main workflow's state (contract in :mod:`govassist.api.workflow`)."""
+
     question: str
     subtasks: list[str]
     results: Annotated[dict[int, SubtaskResult], merge_dicts]
     attempts: Annotated[dict[int, int], merge_dicts]
     compliance_params: dict[str, str]
     compliance_result: dict[str, Any]
-    rule_evidence: list[dict[str, Any]]  # chunks from the documents behind the evaluated rules
+    rule_evidence: list[RuleEvidence]  # chunks from the documents behind the evaluated rules
     answer: str
     answer_attempts: int  # drafts written by synthesize_answer (at most 2)
     answer_feedback: str | None  # why verify_answer rejected the last draft

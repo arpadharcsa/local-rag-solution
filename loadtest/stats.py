@@ -1,4 +1,5 @@
 """Latency statistics and the per-stage breakdown of the load test (USR-003-02)."""
+
 from __future__ import annotations
 
 import math
@@ -30,6 +31,7 @@ def percentile(values: Iterable[float], p: float) -> float | None:
 
 
 def latency_summary(latencies: list[float]) -> dict[str, float | None]:
+    """p50, p95, p99, max and mean of the latencies (all None when there are none)."""
     if not latencies:
         return {"p50": None, "p95": None, "p99": None, "max": None, "mean": None}
     return {

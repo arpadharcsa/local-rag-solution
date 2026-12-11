@@ -1,4 +1,4 @@
-# Lint, type-check and test on every push and pull request. Dummy LLM, no Ollama.
+# Lint, type-check and test on every push and pull request. The tests use a test-double LLM, no Ollama.
 name: ci
 
 on:
@@ -12,8 +12,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      LLM_PROVIDER: dummy
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -29,7 +27,9 @@ jobs:
           key: hf-all-MiniLM-L6-v2
       - name: Lint
         run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
       - name: Type-check
         run: uv run mypy
-      - name: Test
-        run: uv run pytest -q
+      - name: Test (fails below the coverage floor in pyproject.toml)
+        run: uv run pytest -q --cov

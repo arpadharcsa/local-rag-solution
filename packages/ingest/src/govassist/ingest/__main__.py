@@ -1,5 +1,7 @@
+"""``python -m govassist.ingest``: see :mod:`govassist.ingest.cli`."""
+
 import sys
 
-from .pipeline import main
+from .cli import main
 
 sys.exit(main())

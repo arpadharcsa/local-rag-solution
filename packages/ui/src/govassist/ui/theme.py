@@ -10,6 +10,7 @@ the chat-input focus ring and the main column width.
 
 Fonts are system fallbacks only. Nothing here fetches a web font or any other URL.
 """
+
 from __future__ import annotations
 
 import streamlit as st
@@ -180,10 +181,7 @@ def _font(name: str) -> str:
 
 def _tint(kind: str) -> str:
     """Background and text of a semantic ``*Subtle`` / ``text.on*Subtle`` pair."""
-    return (
-        f"background: {SEMANTIC[kind + 'Subtle']}; "
-        f"color: {TEXT['on' + kind.capitalize() + 'Subtle']};"
-    )
+    return f"background: {SEMANTIC[kind + 'Subtle']}; color: {TEXT['on' + kind.capitalize() + 'Subtle']};"
 
 
 def css() -> str:
@@ -194,71 +192,83 @@ def css() -> str:
     chat_input = '[data-testid="stChatInput"]'
     return f"""
 /* Sidebar: ink navy, 320px */
-{sidebar} {{ background: {SURFACE['sidebar']}; color: {TEXT['onSidebar']}; }}
-{sidebar}[aria-expanded="true"] {{ width: {LAYOUT['sidebarWidth']} !important; min-width: {LAYOUT['sidebarWidth']}; }}
-{sidebar} .stButton > button {{ background: transparent; color: {TEXT['onSidebar']}; border: 1px solid {BORDER['onSidebar']}; border-radius: {RADIUS['md']}; text-align: left; transition: background {DURATION['fast']}; }}
-{sidebar} .stButton > button:hover {{ background: {SURFACE['sidebarRaised']}; }}
+{sidebar} {{ background: {SURFACE["sidebar"]}; color: {TEXT["onSidebar"]}; }}
+{sidebar}[aria-expanded="true"] {{ width: {LAYOUT["sidebarWidth"]} !important; min-width: {LAYOUT["sidebarWidth"]}; }}
+{sidebar} .stButton > button {{ background: transparent; color: {TEXT["onSidebar"]}; border: 1px solid {BORDER["onSidebar"]}; border-radius: {RADIUS["md"]}; text-align: left; transition: background {DURATION["fast"]}; }}
+{sidebar} .stButton > button:hover {{ background: {SURFACE["sidebarRaised"]}; }}
 
 /* Main column */
-{main} {{ max-width: {LAYOUT['contentMaxWidth']}; padding-left: {SPACING['6']}; padding-right: {SPACING['6']}; }}
+{main} {{ max-width: {LAYOUT["contentMaxWidth"]}; padding-left: {SPACING["6"]}; padding-right: {SPACING["6"]}; }}
 
 /* Hero band */
-.ga-hero {{ background: {GRADIENT_HERO}; border-radius: {RADIUS['lg']}; color: {TEXT['onSidebar']}; padding: {SPACING['8']} {SPACING['6']}; min-height: 160px; margin-bottom: {SPACING['6']}; }}
-.ga-hero__title {{ {_font('display')} color: {TEXT['onPrimary']}; margin: 0 0 {SPACING['2']}; }}
-.ga-hero__subtitle {{ {_font('body')} color: {TEXT['onSidebar']}; margin: 0 0 {SPACING['4']}; }}
-.ga-hero__pill {{ {_font('caption')} display: inline-block; border: 1px solid {BORDER['onSidebar']}; border-radius: {RADIUS['pill']}; padding: {SPACING['1']} {SPACING['3']}; margin-right: {SPACING['2']}; }}
+.ga-hero {{ background: {GRADIENT_HERO}; border-radius: {RADIUS["lg"]}; color: {TEXT["onSidebar"]}; padding: {SPACING["8"]} {SPACING["6"]}; min-height: 160px; margin-bottom: {SPACING["6"]}; }}
+.ga-hero__title {{ {_font("display")} color: {TEXT["onPrimary"]}; margin: 0 0 {SPACING["2"]}; }}
+.ga-hero__subtitle {{ {_font("body")} color: {TEXT["onSidebar"]}; margin: 0 0 {SPACING["4"]}; }}
+.ga-hero--slim {{ min-height: 0; padding: {SPACING["3"]} {SPACING["6"]}; }}
+.ga-hero--slim .ga-hero__subtitle {{ margin: 0; }}
+.ga-hero__pill {{ {_font("caption")} display: inline-block; border: 1px solid {BORDER["onSidebar"]}; border-radius: {RADIUS["pill"]}; padding: {SPACING["1"]} {SPACING["3"]}; margin-right: {SPACING["2"]}; }}
+
+/* Sidebar brand, LLM status card and its status dot, demo pill */
+.ga-brand .ga-icon {{ color: {BRAND["accent"]}; }}
+.ga-brand__name {{ font-size: {FONT_SIZE["xl"]}; font-weight: {FONT_WEIGHT["bold"]}; }}
+.ga-brand__tagline {{ {_font("caption")} color: {TEXT["onSidebarMuted"]}; }}
+.ga-mode-card {{ background: {SURFACE["sidebarRaised"]}; border: 1px solid {BORDER["onSidebar"]}; border-radius: {RADIUS["md"]}; padding: {SPACING["3"]}; margin-bottom: {SPACING["4"]}; }}
+.ga-dot--success {{ color: {SEMANTIC["success"]}; }}
+.ga-dot--warning {{ color: {SEMANTIC["warning"]}; }}
+.ga-dot--danger {{ color: {SEMANTIC["danger"]}; }}
+.ga-demo-pill {{ {_font("caption")} font-weight: {FONT_WEIGHT["semibold"]}; background: {BRAND["accent"]}; color: {BRAND["secondary"]}; border-radius: {RADIUS["pill"]}; padding: 0 {SPACING["2"]}; }}
 
 /* Icon glyph shared by badges, chips, callouts and step rows */
 .ga-icon {{ display: inline-block; min-width: 1em; text-align: center; line-height: 1; }}
 
 /* Card */
-.ga-card {{ background: {SURFACE['card']}; border: 1px solid {BORDER['default']}; border-radius: {RADIUS['lg']}; box-shadow: {SHADOW['card']}; padding: {SPACING['5']}; }}
+.ga-card {{ background: {SURFACE["card"]}; border: 1px solid {BORDER["default"]}; border-radius: {RADIUS["lg"]}; box-shadow: {SHADOW["card"]}; padding: {SPACING["5"]}; }}
 
 /* Callout */
-.ga-callout {{ {_font('bodySmall')} display: flex; gap: {SPACING['2']}; align-items: flex-start; border-radius: {RADIUS['md']}; padding: {SPACING['3']} {SPACING['4']}; margin: {SPACING['2']} 0; }}
-.ga-callout--warning {{ {_tint('warning')} }}
-.ga-callout--danger {{ {_tint('danger')} }}
-.ga-callout--info {{ {_tint('info')} }}
-.ga-callout--success {{ {_tint('success')} }}
+.ga-callout {{ {_font("bodySmall")} display: flex; gap: {SPACING["2"]}; align-items: flex-start; border-radius: {RADIUS["md"]}; padding: {SPACING["3"]} {SPACING["4"]}; margin: {SPACING["2"]} 0; }}
+.ga-callout--warning {{ {_tint("warning")} }}
+.ga-callout--danger {{ {_tint("danger")} }}
+.ga-callout--info {{ {_tint("info")} }}
+.ga-callout--success {{ {_tint("success")} }}
 
 /* Source chip */
-.ga-chip {{ display: inline-flex; align-items: center; gap: {SPACING['2']}; background: {SURFACE['muted']}; color: {TEXT['primary']}; border: 1px solid {BORDER['default']}; border-radius: {RADIUS['pill']}; padding: {SPACING['1']} {SPACING['3']}; margin: 0 {SPACING['2']} {SPACING['2']} 0; transition: box-shadow {DURATION['fast']}, border-color {DURATION['fast']}; }}
-.ga-chip:hover {{ box-shadow: {SHADOW['card']}; border-color: {BORDER['strong']}; }}
-.ga-chip--adr {{ {_tint('info')} }}
-.ga-chip--runbook {{ {_tint('warning')} }}
-.ga-chip--policy {{ {_tint('success')} }}
-.ga-chip__type {{ {_font('caption')} text-transform: uppercase; }}
-.ga-chip__file {{ {_font('code')} background: transparent; color: inherit; padding: 0; }}
-.ga-chip__section {{ {_font('caption')} }}
+.ga-chip {{ display: inline-flex; align-items: center; gap: {SPACING["2"]}; background: {SURFACE["muted"]}; color: {TEXT["primary"]}; border: 1px solid {BORDER["default"]}; border-radius: {RADIUS["pill"]}; padding: {SPACING["1"]} {SPACING["3"]}; margin: 0 {SPACING["2"]} {SPACING["2"]} 0; transition: box-shadow {DURATION["fast"]}, border-color {DURATION["fast"]}; }}
+.ga-chip:hover {{ box-shadow: {SHADOW["card"]}; border-color: {BORDER["strong"]}; }}
+.ga-chip--adr {{ {_tint("info")} }}
+.ga-chip--runbook {{ {_tint("warning")} }}
+.ga-chip--policy {{ {_tint("success")} }}
+.ga-chip__type {{ {_font("caption")} text-transform: uppercase; }}
+.ga-chip__file {{ {_font("code")} background: transparent; color: inherit; padding: 0; }}
+.ga-chip__section {{ {_font("caption")} }}
 
 /* Verdict badge: icon plus text, never colour alone */
-.ga-badge {{ {_font('caption')} display: inline-flex; align-items: center; gap: {SPACING['1']}; text-transform: uppercase; border: 1px solid transparent; border-radius: {RADIUS['pill']}; padding: {SPACING['1']} {SPACING['3']}; }}
-.ga-badge--pass {{ {_tint('success')} border-color: {SEMANTIC['success']}; }}
-.ga-badge--fail {{ {_tint('danger')} border-color: {SEMANTIC['danger']}; }}
+.ga-badge {{ {_font("caption")} display: inline-flex; align-items: center; gap: {SPACING["1"]}; text-transform: uppercase; border: 1px solid transparent; border-radius: {RADIUS["pill"]}; padding: {SPACING["1"]} {SPACING["3"]}; }}
+.ga-badge--pass {{ {_tint("success")} border-color: {SEMANTIC["success"]}; }}
+.ga-badge--fail {{ {_tint("danger")} border-color: {SEMANTIC["danger"]}; }}
 
 /* Step timeline */
-.ga-step {{ display: grid; grid-template-columns: {SPACING['6']} 1fr auto; gap: {SPACING['2']}; align-items: baseline; padding: {SPACING['1']} 0; animation: ga-fade-in {DURATION['base']} ease-out; }}
+.ga-step {{ display: grid; grid-template-columns: {SPACING["6"]} 1fr auto; gap: {SPACING["2"]}; align-items: baseline; padding: {SPACING["1"]} 0; animation: ga-fade-in {DURATION["base"]} ease-out; }}
 .ga-step .ga-icon {{ color: var(--ga-step-color); }}
-.ga-step__name {{ font-weight: {FONT_WEIGHT['semibold']}; color: {TEXT['primary']}; }}
-.ga-step__detail {{ {_font('bodySmall')} color: {TEXT['secondary']}; }}
-.ga-step__duration {{ {_font('caption')} color: {TEXT['muted']}; text-align: right; }}
-.ga-step--pending {{ --ga-step-color: {NEUTRAL['400']}; }}
-.ga-step--running {{ --ga-step-color: {BRAND['accent']}; }}
-.ga-step--done {{ --ga-step-color: {SEMANTIC['success']}; }}
-.ga-step--retry {{ --ga-step-color: {SEMANTIC['warning']}; }}
-.ga-step--failed {{ --ga-step-color: {SEMANTIC['danger']}; }}
-.ga-step--failed .ga-step__name {{ color: {SEMANTIC['danger']}; }}
-.ga-pulse {{ display: inline-block; width: {SPACING['2']}; height: {SPACING['2']}; border-radius: {RADIUS['pill']}; background: {BRAND['accent']}; animation: ga-pulse 1.2s ease-in-out infinite; }}
+.ga-step__name {{ font-weight: {FONT_WEIGHT["semibold"]}; color: {TEXT["primary"]}; }}
+.ga-step__detail {{ {_font("bodySmall")} color: {TEXT["secondary"]}; }}
+.ga-step__duration {{ {_font("caption")} color: {TEXT["muted"]}; text-align: right; }}
+.ga-step--pending {{ --ga-step-color: {NEUTRAL["400"]}; }}
+.ga-step--running {{ --ga-step-color: {BRAND["accent"]}; }}
+.ga-step--done {{ --ga-step-color: {SEMANTIC["success"]}; }}
+.ga-step--retry {{ --ga-step-color: {SEMANTIC["warning"]}; }}
+.ga-step--failed {{ --ga-step-color: {SEMANTIC["danger"]}; }}
+.ga-step--failed .ga-step__name {{ color: {SEMANTIC["danger"]}; }}
+.ga-pulse {{ display: inline-block; width: {SPACING["2"]}; height: {SPACING["2"]}; border-radius: {RADIUS["pill"]}; background: {BRAND["accent"]}; animation: ga-pulse 1.2s ease-in-out infinite; }}
 @keyframes ga-pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.3; }} }}
 @keyframes ga-fade-in {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
 
 /* User bubble: right-aligned, indigo */
-{user_msg} {{ flex-direction: row-reverse; background: {SURFACE['userBubble']}; color: {TEXT['onPrimary']}; border-radius: {RADIUS['lg']}; max-width: 80%; margin-left: auto; }}
-{user_msg} [data-testid="stChatMessageContent"] * {{ color: {TEXT['onPrimary']}; }}
+{user_msg} {{ flex-direction: row-reverse; background: {SURFACE["userBubble"]}; color: {TEXT["onPrimary"]}; border-radius: {RADIUS["lg"]}; max-width: 80%; margin-left: auto; }}
+{user_msg} [data-testid="stChatMessageContent"] * {{ color: {TEXT["onPrimary"]}; }}
 
 /* Chat input focus */
-{chat_input} {{ border-radius: {RADIUS['lg']}; }}
-{chat_input}:focus-within {{ border-color: {BORDER['focus']}; box-shadow: {SHADOW['glow']}; }}
+{chat_input} {{ border-radius: {RADIUS["lg"]}; }}
+{chat_input}:focus-within {{ border-color: {BORDER["focus"]}; box-shadow: {SHADOW["glow"]}; }}
 
 @media (prefers-reduced-motion: reduce) {{
   .ga-pulse, .ga-step, .ga-chip {{ animation: none; transition: none; }}

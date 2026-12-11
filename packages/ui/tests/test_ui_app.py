@@ -7,6 +7,7 @@ error, empty-answer and backend-unreachable. Every test runs on the dummy LLM. T
 talks to the real API served in-process (``conftest.py``); the workflow behind it is the
 real one over the sample index unless a test replaces ``workflow.stream``.
 """
+
 from __future__ import annotations
 
 import re
@@ -64,7 +65,7 @@ def _chat_input_proto(at: AppTest):
 
 def _updates(answer: str):
     """A short scripted workflow run (stream_mode="updates" events)."""
-    step = lambda name, detail: {"name": name, "detail": detail, "status": "done", "duration": 0.1}  # noqa: E731
+    step = lambda name, detail: {"name": name, "detail": detail, "status": "done", "duration": 0.1}
     yield {"decompose": {"subtasks": ["q"], "steps": [step("decompose", "1 sub-task")], "timings": {}}}
     yield {
         "extract_compliance_params": {
@@ -125,40 +126,31 @@ def test_sidebar_has_brand_mode_card_and_four_examples_demo_first():
     assert ">Demo<" in side  # the "Demo" pill marks the first example
 
 
-# --------------------------------------------------------------------------- LLM modes
-def test_dummy_mode_card_and_dismissible_banner():
+# ------------------------------------------------------------------------ LLM status
+def test_llm_card_shows_the_local_model_name():
     at = _app()
 
     side = _html(at.sidebar)
-    assert "LLM: dummy fallback" in side
-    assert "Local model unavailable. Answers are canned and deterministic. See README › LLM modes." in side
 
-    banner = "Running on the dummy LLM. Answers are canned."
-    assert banner in _html(at.main)
-
-    dismiss = [b for b in at.main.button if b.label == "Dismiss"]
-    assert dismiss
-    dismiss[0].click().run()
-    assert banner not in _html(at.main)
-    at.run()
-    assert banner not in _html(at.main)  # one-time: stays dismissed for the session
-
-
-def test_local_mode_card_shows_model_name(monkeypatch):
-    from govassist.api import llm
-
-    class FakeOllama:
-        mode = "ollama"
-        model = "llama3.2:3b"
-
-    monkeypatch.setattr(llm, "get_llm", lambda: FakeOllama())
-    at = _app()
-
-    side = _html(at.sidebar)
     assert "LLM: local" in side
     assert "llama3.2:3b" in side
-    assert "dummy fallback" not in side
-    assert "Running on the dummy LLM" not in _html(at.main)
+    assert "LLM: unavailable" not in side
+
+
+def test_llm_card_shows_why_the_local_model_is_unavailable(monkeypatch):
+    from govassist.api import llm
+
+    def unavailable(model, base_url):
+        raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
+
+    monkeypatch.setattr(llm, "_connect", unavailable)
+    at = _app()
+
+    side = _html(at.sidebar)
+
+    assert "LLM: unavailable" in side
+    assert "Ollama is unreachable at http://localhost:11434 (refused)." in side
+    assert "Questions cannot be answered until the local model is ready." in side
 
 
 # ------------------------------------------------------------------- demo conversation
@@ -208,7 +200,7 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     # AC-2: answer, then the compliance card (FAIL badge, cited rules), then the sources
     html = _html(assistant)
     assert expected["answer"].splitlines()[0] in html
-    assert 'ga-badge ga-badge--fail' in html and "FAIL" in html
+    assert "ga-badge ga-badge--fail" in html and "FAIL" in html
     assert html.index("ga-badge--fail") > html.index(expected["answer"].splitlines()[0])
     for chip in ("data_type: customer_pii", "hosting_region: us-east", "model_type: third_party_api"):
         assert chip in html
@@ -302,7 +294,7 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
     def failing(question):
         events = _updates("x")
         yield next(events)
-        raise RuntimeError("LLM unreachable")
+        raise workflow_module.NodeFailedError("extract_compliance_params", RuntimeError("LLM unreachable"))
 
     monkeypatch.setattr(workflow_module, "stream", failing)
     at = _ask(_app(), "first question")
@@ -310,7 +302,7 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
     (assistant,) = _messages(at, "assistant")
     (error,) = assistant.error
     assert "Something went wrong while answering" in error.value
-    assert "Check that Ollama is running, or switch to dummy mode, then try again." in error.value
+    assert "Check that Ollama is running and the model is pulled, then try again." in error.value
     assert "LLM unreachable" in error.value
     assert "Traceback" not in error.value
     (status,) = assistant.status
@@ -358,12 +350,12 @@ def test_unreachable_backend_shows_an_api_card_and_an_error_turn(monkeypatch):
     def refused(request):
         raise httpx.ConnectError("connection refused", request=request)
 
-    monkeypatch.setattr(client, "get_client", lambda: httpx.Client(base_url="http://api.test",
-                                                                  transport=httpx.MockTransport(refused)))
+    monkeypatch.setattr(
+        client, "get_client", lambda: httpx.Client(base_url="http://api.test", transport=httpx.MockTransport(refused))
+    )
     at = _app()
     side = _html(at.sidebar)
     assert "LLM: unknown" in side and "Backend unreachable" in side
-    assert "Running on the dummy LLM" not in _html(at.main)
 
     _ask(at, SINGLE_TOPIC)
     (assistant,) = _messages(at, "assistant")

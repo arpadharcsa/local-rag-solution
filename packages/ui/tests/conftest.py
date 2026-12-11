@@ -1,4 +1,5 @@
 """UI-test fixtures: the page talks to the real API, served in-process (no socket)."""
+
 import pytest
 from fastapi.testclient import TestClient
 

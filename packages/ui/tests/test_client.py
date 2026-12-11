@@ -1,4 +1,5 @@
 """govassist.ui.client: the frontend's view of the API (decoding, errors, unreachable backend)."""
+
 from __future__ import annotations
 
 import json
@@ -16,25 +17,32 @@ def _serve(monkeypatch, handler):
 
 
 def _ndjson(*events) -> httpx.Response:
-    return httpx.Response(200, text="".join(json.dumps(e) + "\n" for e in events),
-                          headers={"content-type": "application/x-ndjson"})
+    return httpx.Response(
+        200, text="".join(json.dumps(e) + "\n" for e in events), headers={"content-type": "application/x-ndjson"}
+    )
 
 
 def test_stream_restores_the_int_subtask_indices(monkeypatch):
     result = {"subtask": "q", "documents": [], "rewrites_used": 0, "no_relevant_sources": True}
-    _serve(monkeypatch, lambda request: _ndjson(
-        {"type": "update", "node": "research_subtask", "data": {"results": {"1": result}, "attempts": {"1": 2}}},
-        {"type": "end"},
-    ))
+    _serve(
+        monkeypatch,
+        lambda request: _ndjson(
+            {"type": "update", "node": "research_subtask", "data": {"results": {"1": result}, "attempts": {"1": 2}}},
+            {"type": "end"},
+        ),
+    )
     (event,) = list(client.stream("q"))
     assert event == {"research_subtask": {"results": {1: result}, "attempts": {1: 2}}}
 
 
 def test_stream_error_line_raises_with_the_failed_node(monkeypatch):
-    _serve(monkeypatch, lambda request: _ndjson(
-        {"type": "update", "node": "decompose", "data": {"subtasks": ["q"]}},
-        {"type": "error", "message": "RuntimeError: boom", "failed_node": "extract_compliance_params"},
-    ))
+    _serve(
+        monkeypatch,
+        lambda request: _ndjson(
+            {"type": "update", "node": "decompose", "data": {"subtasks": ["q"]}},
+            {"type": "error", "message": "RuntimeError: boom", "failed_node": "extract_compliance_params"},
+        ),
+    )
     events = client.stream("q")
     assert next(events) == {"decompose": {"subtasks": ["q"]}}
     with pytest.raises(client.ApiStreamError, match="RuntimeError: boom") as info:

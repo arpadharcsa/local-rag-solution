@@ -1,4 +1,5 @@
 """eval/ablation.py: switch handling and the comparison table (workflow replaced by fakes)."""
+
 import os
 
 import pytest
@@ -8,8 +9,13 @@ from eval import ablation
 
 
 def _item(i, category="single-topic"):
-    item = {"id": f"Q{i:02d}", "question": f"question {i}", "category": category,
-            "expected_keywords": ["residency"], "expected_sources": ["a.md"]}
+    item = {
+        "id": f"Q{i:02d}",
+        "question": f"question {i}",
+        "category": category,
+        "expected_keywords": ["residency"],
+        "expected_sources": ["a.md"],
+    }
     if category == "out-of-scope":
         item.update(expected_keywords=[], expected_sources=[])
     return item
@@ -29,8 +35,11 @@ def test_run_config_runs_under_its_switches_and_counts_llm_calls():
 
     def fake_run(question):
         seen.append(os.environ.get("DECOMPOSE"))
-        return {"answer": "residency", "sources": [{"source": "a.md"}],
-                "call_counts": {"llm.answer": 1, "llm.grade_batch": 2, "retrieval": 5}}
+        return {
+            "answer": "residency",
+            "sources": [{"source": "a.md"}],
+            "call_counts": {"llm.answer": 1, "llm.grade_batch": 2, "retrieval": 5},
+        }
 
     result = ablation.run_config([_item(1), _item(2)], fake_run, {"DECOMPOSE": "off"})
     assert seen == ["off", "off"]

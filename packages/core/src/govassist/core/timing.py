@@ -10,6 +10,7 @@ A run installs its own :class:`TimingAccumulator` with :func:`use_accumulator`; 
 that records while none is installed writes to a process-wide default one. The
 accumulator is stored in a ``ContextVar`` so concurrent runs do not mix up.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -18,16 +19,22 @@ import functools
 import threading
 import time
 from collections.abc import Callable, Iterator
+from typing import ParamSpec, TypeVar
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
 class TimingAccumulator:
     """Thread-safe ``stage -> list of durations (seconds)``."""
 
     def __init__(self) -> None:
+        """An empty accumulator."""
         self._lock = threading.Lock()
         self._durations: dict[str, list[float]] = {}
 
     def add(self, stage: str, seconds: float) -> None:
+        """Record one call of ``stage`` that took ``seconds``."""
         with self._lock:
             self._durations.setdefault(stage, []).append(float(seconds))
 
@@ -42,17 +49,17 @@ class TimingAccumulator:
             return {k: list(v) for k, v in self._durations.items()}
 
     def reset(self) -> None:
+        """Forget every recorded duration."""
         with self._lock:
             self._durations.clear()
 
 
 _DEFAULT = TimingAccumulator()
-_CURRENT: contextvars.ContextVar[TimingAccumulator | None] = contextvars.ContextVar(
-    "govassist_timing", default=None
-)
+_CURRENT: contextvars.ContextVar[TimingAccumulator | None] = contextvars.ContextVar("govassist_timing", default=None)
 
 
 def current_accumulator() -> TimingAccumulator:
+    """The accumulator of the current run, or the process-wide default one."""
     return _CURRENT.get() or _DEFAULT
 
 
@@ -68,18 +75,19 @@ def use_accumulator(acc: TimingAccumulator | None = None) -> Iterator[TimingAccu
 
 
 def record(stage: str, seconds: float) -> None:
+    """Record one call of ``stage`` in the current run's accumulator."""
     current_accumulator().add(stage, seconds)
 
 
-def timed(stage: str) -> Callable:
+def timed(stage: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Decorator: record the wall-clock duration of each call under ``stage``.
 
     The duration is recorded even when the wrapped function raises.
     """
 
-    def decorator(fn: Callable) -> Callable:
+    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
         @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             start = time.perf_counter()
             try:
                 return fn(*args, **kwargs)

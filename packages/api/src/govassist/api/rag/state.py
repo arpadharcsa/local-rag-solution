@@ -1,8 +1,11 @@
 """State schemas of the RAG subgraph (independent of the main workflow state)."""
+
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Any, Required, TypedDict
+from typing import Annotated, Required, TypedDict
+
+from govassist.core.store import RetrievedChunk
 
 
 class RagInput(TypedDict, total=False):
@@ -17,6 +20,13 @@ class RagInput(TypedDict, total=False):
     query: str
 
 
+class RagStep(TypedDict):
+    """One step of the subgraph, in execution order (shown nested under its sub-task)."""
+
+    name: str  # retrieve | grade_documents | rewrite_query
+    detail: str
+
+
 class RagOutput(TypedDict):
     """The subgraph's public result (the contract the main workflow relies on).
 
@@ -27,18 +37,20 @@ class RagOutput(TypedDict):
     no_relevant_sources  True when no chunk was graded relevant after the last attempt
     """
 
-    documents: list[dict[str, Any]]
+    documents: list[RetrievedChunk]
     rewrites_used: int
-    steps: list[dict[str, str]]
+    steps: list[RagStep]
     no_relevant_sources: bool
 
 
 class RagState(TypedDict, total=False):
+    """The subgraph's internal state: its input, output and working keys."""
+
     question: str
     query: str
-    documents: list[dict[str, Any]]
-    graded: list[dict[str, Any]]
+    documents: list[RetrievedChunk]
+    graded: list[RetrievedChunk]
     rewrites_used: int
-    steps: Annotated[list[dict[str, str]], operator.add]
+    steps: Annotated[list[RagStep], operator.add]
     no_relevant_sources: bool
-    nothing_near: bool  # LLM mode: every chunk was over GRADE_MAX_DISTANCE (no rewrite then)
+    nothing_near: bool  # every chunk was over GRADE_MAX_DISTANCE (no rewrite then)

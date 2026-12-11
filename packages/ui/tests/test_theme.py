@@ -4,6 +4,7 @@ The token file is ``UI-TOKENS-AGENTIC-RAG-GOVERNANCE-ASSISTANT.json`` from the s
 factory's UI designer. It is not part of the repository, so a verbatim copy is kept below
 and every theme constant is checked against it.
 """
+
 import json
 import re
 import tomllib
@@ -246,9 +247,27 @@ def components():
 
 @pytest.mark.parametrize(
     "name",
-    ["BRAND", "NEUTRAL", "SURFACE", "TEXT", "SEMANTIC", "BORDER", "GRADIENT_HERO",
-     "GRADIENT_HERO_STOPS", "RADIUS", "SHADOW", "SPACING", "LAYOUT", "FONT_FAMILY",
-     "FONT_SIZE", "FONT_WEIGHT", "LINE_HEIGHT", "TYPOGRAPHY", "DURATION", "BREAKPOINT"],
+    [
+        "BRAND",
+        "NEUTRAL",
+        "SURFACE",
+        "TEXT",
+        "SEMANTIC",
+        "BORDER",
+        "GRADIENT_HERO",
+        "GRADIENT_HERO_STOPS",
+        "RADIUS",
+        "SHADOW",
+        "SPACING",
+        "LAYOUT",
+        "FONT_FAMILY",
+        "FONT_SIZE",
+        "FONT_WEIGHT",
+        "LINE_HEIGHT",
+        "TYPOGRAPHY",
+        "DURATION",
+        "BREAKPOINT",
+    ],
 )
 def test_theme_exposes_token_group(theme, name):
     assert getattr(theme, name)
@@ -416,9 +435,13 @@ def test_css_verdict_badges(theme, status, kind):
 
 @pytest.mark.parametrize(
     "state, color_path",
-    [("pending", "color.neutral.400"), ("running", "color.brand.accent"),
-     ("done", "color.semantic.success"), ("retry", "color.semantic.warning"),
-     ("failed", "color.semantic.danger")],
+    [
+        ("pending", "color.neutral.400"),
+        ("running", "color.brand.accent"),
+        ("done", "color.semantic.success"),
+        ("retry", "color.semantic.warning"),
+        ("failed", "color.semantic.danger"),
+    ],
 )
 def test_css_step_timeline_row_states(theme, state, color_path):
     css = theme.css()

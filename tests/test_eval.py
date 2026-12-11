@@ -3,6 +3,7 @@
 ``workflow.run`` is replaced by fakes (QA strategy: no real workflow needed for the
 script's own logic); the question file is the committed ``eval/questions.yaml``.
 """
+
 import csv
 import json
 from pathlib import Path
@@ -20,9 +21,7 @@ KB_FILES = {p.name for p in (ROOT / "data" / "kb").rglob("*.md")}
 def _state(answer, files):
     return {
         "answer": answer,
-        "sources": [
-            {"source": f, "section": "S", "doc_type": "policy", "label": f"{f} – S"} for f in files
-        ],
+        "sources": [{"source": f, "section": "S", "doc_type": "policy", "label": f"{f} – S"} for f in files],
     }
 
 
@@ -59,7 +58,7 @@ def test_question_file_is_well_formed():
 def test_expected_verdicts_are_what_the_compliance_tool_returns():
     """The expected verdicts are not hand-guessed: the deterministic tool agrees with them."""
     from govassist.api.compliance.tool import check_compliance
-    from govassist.api.llm import DummyLLM
+    from tests.dummy_llm import DummyLLM
 
     compliance = [i for i in yaml.safe_load(QUESTIONS.read_text(encoding="utf-8")) if i["category"] == "compliance"]
     assert len(compliance) >= 3 and {i["expected_verdict"] for i in compliance} == {"pass", "fail"}
@@ -73,8 +72,17 @@ def test_expected_verdicts_are_what_the_compliance_tool_returns():
 def test_load_questions_rejects_an_item_without_sources(tmp_path):
     bad = tmp_path / "q.yaml"
     bad.write_text(
-        yaml.safe_dump([{"id": "Q1", "question": "q", "category": "single-topic",
-                         "expected_keywords": ["a"], "expected_sources": []}]),
+        yaml.safe_dump(
+            [
+                {
+                    "id": "Q1",
+                    "question": "q",
+                    "category": "single-topic",
+                    "expected_keywords": ["a"],
+                    "expected_sources": [],
+                }
+            ]
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Q1"):
@@ -129,8 +137,7 @@ def test_evaluate_runs_every_question_through_the_workflow():
 
 def test_main_prints_and_saves_the_table(tmp_path, capsys):
     questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump([_item(1), _item(2, keywords=("residency", "absent"))]),
-                         encoding="utf-8")
+    questions.write_text(yaml.safe_dump([_item(1), _item(2, keywords=("residency", "absent"))]), encoding="utf-8")
     md, csv_path = tmp_path / "results.md", tmp_path / "results.csv"
 
     code = run_eval.main(
@@ -144,7 +151,7 @@ def test_main_prints_and_saves_the_table(tmp_path, capsys):
     text = md.read_text(encoding="utf-8")
     assert "| Q01 |" in text and "| Q02 |" in text
     assert "Overall score: 0.88" in text  # (1.0 + 0.75) / 2 = 0.875
-    assert "LLM mode: dummy" in text
+    assert "LLM model: dummy" in text
     with csv_path.open(encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     assert [r["id"] for r in rows] == ["Q01", "Q02"]
@@ -162,8 +169,7 @@ def test_judge_is_off_by_default_and_optional(tmp_path):
     with csv_path.open(encoding="utf-8") as fh:
         assert next(csv.DictReader(fh))["judge"] == ""  # off by default: no LLM-as-judge call
 
-    run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path), "--judge"],
-                  run_fn=run)
+    run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path), "--judge"], run_fn=run)
     with csv_path.open(encoding="utf-8") as fh:
         row = next(csv.DictReader(fh))
     assert row["judge"] == "yes"  # the dummy LLM grades "yes"
@@ -186,8 +192,7 @@ def test_failing_and_empty_questions_score_zero_and_the_run_continues(tmp_path):
         return _state("residency", ["data-residency-policy.md"])
 
     md, csv_path = tmp_path / "r.md", tmp_path / "r.csv"
-    code = run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)],
-                         run_fn=fake_run)
+    code = run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)], run_fn=fake_run)
 
     assert code == 0
     assert len(calls) == 5
@@ -207,10 +212,9 @@ def test_committed_results_cover_every_question():
     items = yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))
     text = (ROOT / "eval" / "results.md").read_text(encoding="utf-8")
     assert "Overall score:" in text
-    assert "LLM mode:" in text
+    assert "LLM model:" in text
     for item in items:
         assert f"| {item['id']} |" in text
-
 
 
 # ------------------------------------------- compliance verdict, abstention, retrieval
@@ -257,8 +261,13 @@ def _compliance_item(i, verdict, failed):
 
 
 def _oos_item(i):
-    return {"id": f"Q{i:02d}", "question": f"oos {i}", "category": "out-of-scope",
-            "expected_keywords": [], "expected_sources": []}
+    return {
+        "id": f"Q{i:02d}",
+        "question": f"oos {i}",
+        "category": "out-of-scope",
+        "expected_keywords": [],
+        "expected_sources": [],
+    }
 
 
 def test_evaluate_reports_verdict_accuracy_and_abstention():
@@ -317,10 +326,12 @@ def test_retrieval_evaluation_compares_search_rag_subgraph_and_workflow(tmp_path
         searched.append(q)
         return [_doc("x.md"), _doc("a.md"), _doc("a.md"), _doc("y.md")]
 
-    run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)],
-                  run_fn=lambda q: _state("residency", ["a.md", "b.md"]),
-                  search_fn=search_fn,
-                  rag_fn=lambda q: {"documents": [_doc("a.md")], "rewrites_used": 1})
+    run_eval.main(
+        ["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)],
+        run_fn=lambda q: _state("residency", ["a.md", "b.md"]),
+        search_fn=search_fn,
+        rag_fn=lambda q: {"documents": [_doc("a.md")], "rewrites_used": 1},
+    )
 
     assert searched == ["question 1"]  # out-of-scope questions are not retrieval-evaluated
     text = md.read_text(encoding="utf-8")
@@ -337,8 +348,12 @@ def test_retrieval_part_is_skipped_without_injected_retrievers_or_with_the_flag(
     run = lambda q: _state("residency", ["data-residency-policy.md"])
     run_eval.main(argv, run_fn=run)
     assert "Retrieval only" not in md.read_text(encoding="utf-8")
-    run_eval.main(argv + ["--no-retrieval"], run_fn=run, search_fn=lambda q: pytest.fail("searched"),
-                  rag_fn=lambda q: pytest.fail("rag"))
+    run_eval.main(
+        argv + ["--no-retrieval"],
+        run_fn=run,
+        search_fn=lambda q: pytest.fail("searched"),
+        rag_fn=lambda q: pytest.fail("rag"),
+    )
     assert "Retrieval only" not in md.read_text(encoding="utf-8")
 
 
@@ -352,7 +367,10 @@ def test_judge_prompt_carries_the_retrieved_chunks_and_the_dummy_checks_citation
 
 def test_load_questions_rejects_a_keyword_yaml_parsed_as_a_mapping(tmp_path):
     path = tmp_path / "q.yaml"
-    path.write_text("- {id: Q1, question: q, category: single-topic,\n"
-                    "   expected_keywords: [check: pass], expected_sources: [a.md]}\n", encoding="utf-8")
+    path.write_text(
+        "- {id: Q1, question: q, category: single-topic,\n"
+        "   expected_keywords: [check: pass], expected_sources: [a.md]}\n",
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match="quote"):
         run_eval.load_questions(path)

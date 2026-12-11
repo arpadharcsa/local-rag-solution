@@ -5,6 +5,7 @@ subgraph over the sample index is exercised by ``test_smoke_e2e.py``.
 ``govassist.api.workflow`` is imported lazily so ``test_rag_graph`` can still check that the
 subgraph runs without it.
 """
+
 import json
 import threading
 import time
@@ -13,6 +14,7 @@ from collections import Counter
 import pytest
 
 from govassist.core.timing import TimingAccumulator, use_accumulator
+from tests.dummy_llm import DummyLLM
 from tests.helpers import DEMO_QUESTION
 
 MAIN_NODES = {
@@ -59,10 +61,18 @@ class FakeRag:
         self.calls.append(question)
         self.questions.append(inputs["question"])
         if self.empty(question):
-            return {"documents": [], "rewrites_used": 2, "no_relevant_sources": True,
-                    "steps": [{"name": "retrieve", "detail": "0 relevant"}]}
-        return {"documents": list(DOCS), "rewrites_used": 0, "no_relevant_sources": False,
-                "steps": [{"name": "retrieve", "detail": "2 relevant"}]}
+            return {
+                "documents": [],
+                "rewrites_used": 2,
+                "no_relevant_sources": True,
+                "steps": [{"name": "retrieve", "detail": "0 relevant"}],
+            }
+        return {
+            "documents": list(DOCS),
+            "rewrites_used": 0,
+            "no_relevant_sources": False,
+            "steps": [{"name": "retrieve", "detail": "2 relevant"}],
+        }
 
 
 @pytest.fixture
@@ -81,14 +91,19 @@ def _fake_evidence_search(query, k=4, chroma_dir=None, where=None):
 def fake_evidence(monkeypatch, wf):
     """The rule-evidence search, without an index (the real one is covered by test_smoke_e2e)."""
     calls = []
-    monkeypatch.setattr(wf, "search", lambda *a, **kw: calls.append(kw.get("where")) or _fake_evidence_search(*a, **kw))
+
+    def search(*args, **kwargs):
+        calls.append(kwargs.get("where"))
+        return _fake_evidence_search(*args, **kwargs)
+
+    monkeypatch.setattr(wf.nodes, "search", search)
     return calls
 
 
 @pytest.fixture
 def fake_rag(monkeypatch, wf):
     fake = FakeRag()
-    monkeypatch.setattr(wf, "rag_graph", fake)
+    monkeypatch.setattr(wf.nodes, "rag_graph", fake)
     return fake
 
 
@@ -101,8 +116,6 @@ def _steps(state, name):
 
 
 def _dummy_subtasks(question):
-    from govassist.api.llm import DummyLLM
-
     return json.loads(DummyLLM().invoke("decompose", question))
 
 
@@ -173,7 +186,7 @@ def test_empty_subtask_is_searched_again_once_and_the_answer_names_the_gap(monke
     assert len(subtasks) == 2
     gap = subtasks[1]
     fake = FakeRag(empty=lambda q: gap in q)
-    monkeypatch.setattr(wf, "rag_graph", fake)
+    monkeypatch.setattr(wf.nodes, "rag_graph", fake)
 
     state = wf.run(TWO_TOPIC_QUESTION)
 
@@ -197,7 +210,7 @@ def test_empty_subtask_is_searched_again_once_and_the_answer_names_the_gap(monke
 def test_retry_that_finds_sources_completes_the_subtask(monkeypatch, wf):
     subtasks = _dummy_subtasks(TWO_TOPIC_QUESTION)
     fake = FakeRag(empty=lambda q: q == subtasks[1])  # only the first, unbroadened search misses
-    monkeypatch.setattr(wf, "rag_graph", fake)
+    monkeypatch.setattr(wf.nodes, "rag_graph", fake)
 
     state = wf.run(TWO_TOPIC_QUESTION)
 
@@ -208,7 +221,7 @@ def test_retry_that_finds_sources_completes_the_subtask(monkeypatch, wf):
 
 def test_every_subtask_empty_is_bounded_and_reported(monkeypatch, wf):
     fake = FakeRag(empty=lambda q: True)
-    monkeypatch.setattr(wf, "rag_graph", fake)
+    monkeypatch.setattr(wf.nodes, "rag_graph", fake)
     state = wf.run(DEMO_QUESTION)
     n = len(state["subtasks"])
     assert len(fake.calls) == 2 * n
@@ -232,11 +245,9 @@ def test_simple_question_stays_one_subtask_without_extra_search(wf, fake_rag):
 class ScriptedLLM:
     """Dummy LLM with some prompt kinds overridden (a value or an exception)."""
 
-    mode = "dummy"
+    model = "dummy"
 
     def __init__(self, **overrides):
-        from govassist.api.llm import DummyLLM
-
         self.dummy = DummyLLM()
         self.overrides = overrides
 
@@ -251,10 +262,10 @@ class ScriptedLLM:
 
 @pytest.mark.parametrize(
     "decompose_output",
-    [RuntimeError("LLM unreachable"), "not json at all", "[]", '{"a": 1}', '[1, 2]', '["", "  "]'],
+    [RuntimeError("LLM unreachable"), "not json at all", "[]", '{"a": 1}', "[1, 2]", '["", "  "]'],
 )
 def test_decompose_failure_falls_back_to_one_subtask(monkeypatch, wf, fake_rag, decompose_output):
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(decompose=decompose_output))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=decompose_output))
     state = wf.run(DEMO_QUESTION)
     assert state["subtasks"] == [DEMO_QUESTION]
     assert fake_rag.calls == [DEMO_QUESTION]
@@ -263,13 +274,13 @@ def test_decompose_failure_falls_back_to_one_subtask(monkeypatch, wf, fake_rag, 
 
 def test_decompose_accepts_json_inside_prose_and_caps_at_four(monkeypatch, wf, fake_rag):
     six = json.dumps([f"topic {i}" for i in range(6)])
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(decompose=f"Sure! Here you go:\n{six}\n"))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=f"Sure! Here you go:\n{six}\n"))
     state = wf.run("anything")
     assert state["subtasks"] == ["topic 0", "topic 1", "topic 2", "topic 3"]
 
 
 def test_decompose_failure_is_recorded_without_crashing(monkeypatch, wf, fake_rag):
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(decompose=RuntimeError("LLM unreachable")))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(decompose=RuntimeError("LLM unreachable")))
     state = wf.run(SIMPLE_QUESTION)
     assert "LLM unreachable" in (state["error"] or "")
     assert _steps(state, "decompose")[0]["status"] == "done"
@@ -305,7 +316,7 @@ def test_compliance_tool_is_called_through_its_tool_interface(monkeypatch, wf, f
             calls.append(params)
             return check_compliance.invoke(params)
 
-    monkeypatch.setattr(wf, "check_compliance", Spy())
+    monkeypatch.setattr(wf.nodes, "check_compliance", Spy())
     wf.run(DEMO_QUESTION)
     assert calls == [{"data_type": "customer_pii", "hosting_region": "us-east", "model_type": "third_party_api"}]
 
@@ -330,7 +341,7 @@ def test_compliance_is_skipped_without_all_three_parameters(wf, fake_rag, questi
     ],
 )
 def test_undeterminable_or_invalid_parameters_skip_compliance(monkeypatch, wf, fake_rag, params_output):
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(extract_params=params_output))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=params_output))
     state = wf.run(DEMO_QUESTION)
     assert state["compliance_params"] == {}
     assert state["compliance_result"] == {}
@@ -339,7 +350,7 @@ def test_undeterminable_or_invalid_parameters_skip_compliance(monkeypatch, wf, f
 
 def test_parameters_from_the_llm_are_normalised(monkeypatch, wf, fake_rag):
     raw = 'Result: {"data_type": " Public ", "hosting_region": "EU-West", "model_type": "self_hosted"}'
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
     state = wf.run(DEMO_QUESTION)
     expected = {"data_type": "public", "hosting_region": "eu-west", "model_type": "self_hosted"}
     assert state["compliance_params"] == expected
@@ -381,8 +392,20 @@ def test_timings_cover_nodes_and_llm_calls_per_run(wf, fake_rag):
 
 def test_run_returns_every_contract_key(wf, fake_rag):
     state = wf.run(SIMPLE_QUESTION)
-    for key in ("question", "subtasks", "results", "attempts", "compliance_params",
-                "compliance_result", "answer", "sources", "steps", "timings", "call_counts", "error"):
+    for key in (
+        "question",
+        "subtasks",
+        "results",
+        "attempts",
+        "compliance_params",
+        "compliance_result",
+        "answer",
+        "sources",
+        "steps",
+        "timings",
+        "call_counts",
+        "error",
+    ):
         assert key in state
     assert state["question"] == SIMPLE_QUESTION
     assert state["error"] is None
@@ -397,12 +420,12 @@ def test_stream_yields_one_update_event_per_node_run(wf, fake_rag):
     streamed_steps = [s for e in events for s in (next(iter(e.values())) or {}).get("steps", [])]
     # parallel branches report as they finish, so compare as multisets; the phases keep their order
     assert Counter((s["name"], s["detail"]) for s in streamed_steps) == Counter(
-        (s["name"], s["detail"]) for s in wf.run(DEMO_QUESTION)["steps"])
+        (s["name"], s["detail"]) for s in wf.run(DEMO_QUESTION)["steps"]
+    )
     assert list(dict.fromkeys(s["name"] for s in streamed_steps)) == list(dict.fromkeys(_names(wf.run(DEMO_QUESTION))))
     final = events[-2]["synthesize_answer"]
     assert final["answer"].strip() and final["timings"]
     assert events[-1]["verify_answer"]["verification"]["faithful"] is True
-
 
 
 def test_call_counts_count_llm_calls_and_searches_per_run(wf, fake_rag):
@@ -411,7 +434,6 @@ def test_call_counts_count_llm_calls_and_searches_per_run(wf, fake_rag):
     assert counts["llm.decompose"] == 1 and counts["llm.extract_params"] == 1 and counts["llm.answer"] == 1
     assert set(counts) == set(state["timings"])  # one count per timed stage
     assert counts["research_subtask"] == len(fake_rag.calls)
-
 
 
 # ---- parallel research (LangGraph Send map-reduce) ---------------------------------
@@ -435,7 +457,7 @@ class SlowRag(FakeRag):
 
 def test_subtasks_are_researched_in_parallel(monkeypatch, wf):
     slow = SlowRag(0.5)
-    monkeypatch.setattr(wf, "rag_graph", slow)
+    monkeypatch.setattr(wf.nodes, "rag_graph", slow)
     start = time.perf_counter()
     state = wf.run(DEMO_QUESTION)
     elapsed = time.perf_counter() - start
@@ -447,7 +469,7 @@ def test_subtasks_are_researched_in_parallel(monkeypatch, wf):
 
 def test_extra_searches_run_in_one_parallel_round(monkeypatch, wf):
     slow = SlowRag(0.3, empty=lambda q: True)
-    monkeypatch.setattr(wf, "rag_graph", slow)
+    monkeypatch.setattr(wf.nodes, "rag_graph", slow)
     state = wf.run(DEMO_QUESTION)
     n = len(state["subtasks"])
     assert len(slow.calls) == 2 * n and slow.peak == n
@@ -456,12 +478,11 @@ def test_extra_searches_run_in_one_parallel_round(monkeypatch, wf):
 
 
 def test_parallel_branches_keep_per_run_timings(monkeypatch, wf):
-    monkeypatch.setattr(wf, "rag_graph", SlowRag(0.2))
+    monkeypatch.setattr(wf.nodes, "rag_graph", SlowRag(0.2))
     state = wf.run(DEMO_QUESTION)
     n = len(state["subtasks"])
     assert state["call_counts"]["research_subtask"] == n
     assert state["timings"]["research_subtask"] >= 0.2 * n  # branch times add up across branches
-
 
 
 # ---- rule evidence: the compliance tool's output drives a targeted retrieval -------
@@ -483,11 +504,12 @@ def test_rule_evidence_searches_each_document_behind_the_evaluated_rules(wf, fak
 
 def test_rule_evidence_query_is_built_from_the_rules_explanations(monkeypatch, wf, fake_rag):
     queries = []
+
     def search(q, k=4, chroma_dir=None, where=None):
         queries.append((where["source"], q))
         return []
 
-    monkeypatch.setattr(wf, "search", search)
+    monkeypatch.setattr(wf.nodes, "search", search)
     state = wf.run(DEMO_QUESTION)
     for source, query in queries:
         for rule in state["compliance_result"]["results"]:
@@ -502,8 +524,19 @@ def test_no_compliance_check_means_no_rule_evidence(wf, fake_rag, fake_evidence)
 
 
 def test_invalid_parameters_skip_the_rule_evidence(monkeypatch, wf, fake_rag, fake_evidence):
-    monkeypatch.setattr(wf, "check_compliance", type("T", (), {"invoke": staticmethod(
-        lambda p: {"error": "invalid_parameter", "parameter": "x", "allowed_values": [], "message": "bad"})})())
+    monkeypatch.setattr(
+        wf.nodes,
+        "check_compliance",
+        type(
+            "T",
+            (),
+            {
+                "invoke": staticmethod(
+                    lambda p: {"error": "invalid_parameter", "parameter": "x", "allowed_values": [], "message": "bad"}
+                )
+            },
+        )(),
+    )
     state = wf.run(DEMO_QUESTION)
     assert fake_evidence == []
     assert _steps(state, "collect_rule_evidence")[0]["status"] == "skipped"
@@ -520,7 +553,7 @@ def test_decompose_off_keeps_the_question_whole_without_an_llm_call(monkeypatch,
 def test_extra_search_off_reports_an_empty_subtask_after_one_search(monkeypatch, wf):
     monkeypatch.setenv("EXTRA_SEARCH", "off")
     fake = FakeRag(empty=lambda q: True)
-    monkeypatch.setattr(wf, "rag_graph", fake)
+    monkeypatch.setattr(wf.nodes, "rag_graph", fake)
     state = wf.run(DEMO_QUESTION)
     assert len(fake.calls) == len(state["subtasks"])
     assert {s["status"] for s in _steps(state, "check_completeness")} == {"failed"}
@@ -556,7 +589,7 @@ class RecordingLLM(ScriptedLLM):
 def test_a_supported_answer_is_verified_once_and_returned_unchanged(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("VERIFY_JUDGE", "on")
     llm = RecordingLLM()
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert len(llm.kinds("answer")) == 1 and len(llm.kinds("judge")) == 1
     assert state["verification"]["faithful"] is True and state["verification"]["judge"] == "yes"
@@ -570,7 +603,7 @@ def test_a_supported_answer_is_verified_once_and_returned_unchanged(monkeypatch,
 def test_an_unsupported_answer_is_rewritten_once_with_the_feedback(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("VERIFY_JUDGE", "on")
     llm = RecordingLLM(judge=["no", "yes"])
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     answers = llm.kinds("answer")
     assert len(answers) == 2
@@ -585,7 +618,7 @@ def test_an_unsupported_answer_is_rewritten_once_with_the_feedback(monkeypatch, 
 def test_an_answer_still_unsupported_after_the_rewrite_is_flagged_not_looped(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("VERIFY_JUDGE", "on")
     llm = RecordingLLM(judge="no")
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert len(llm.kinds("answer")) == wf.MAX_ANSWER_DRAFTS == 2
     assert [s["status"] for s in _steps(state, "verify_answer")] == ["retry", "failed"]
@@ -595,7 +628,7 @@ def test_an_answer_still_unsupported_after_the_rewrite_is_flagged_not_looped(mon
 
 def test_a_citation_of_a_file_no_search_returned_fails_verification(monkeypatch, wf, fake_rag):
     llm = RecordingLLM(answer="Per invented-policy.md, anything goes.", judge="yes")
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
     assert state["verification"]["unsupported_citations"] == ["invented-policy.md"]
     assert "cites invented-policy.md, which no search returned" in llm.kinds("answer")[1]
@@ -605,7 +638,7 @@ def test_a_citation_of_a_file_no_search_returned_fails_verification(monkeypatch,
 def test_a_failing_judge_falls_back_to_the_citation_check(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("VERIFY_JUDGE", "on")
     llm = RecordingLLM(judge=RuntimeError("judge down"))
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
     assert state["verification"]["judge"] == "error" and state["verification"]["faithful"] is True
     assert len(llm.kinds("answer")) == 1
@@ -613,9 +646,9 @@ def test_a_failing_judge_falls_back_to_the_citation_check(monkeypatch, wf, fake_
 
 def test_nothing_retrieved_needs_no_judge_and_no_answer_call(monkeypatch, wf):
     monkeypatch.setenv("VERIFY_JUDGE", "on")
-    monkeypatch.setattr(wf, "rag_graph", FakeRag(empty=lambda q: True))
+    monkeypatch.setattr(wf.nodes, "rag_graph", FakeRag(empty=lambda q: True))
     llm = RecordingLLM(answer="Argentina won it (2022_FIFA_World_Cup_Final.txt).")
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run("Who won the 2022 FIFA World Cup?")
     assert llm.kinds("judge") == [] and llm.kinds("answer") == []  # a fixed abstention, nothing to invent
     assert state["verification"]["judge"] == "not needed" and state["verification"]["faithful"] is True
@@ -627,7 +660,7 @@ def test_nothing_retrieved_needs_no_judge_and_no_answer_call(monkeypatch, wf):
 def test_the_llm_judge_is_off_by_default(monkeypatch, wf, fake_rag):
     monkeypatch.delenv("VERIFY_JUDGE", raising=False)
     llm = RecordingLLM(judge="no")
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert llm.kinds("judge") == [] and len(llm.kinds("answer")) == 1
     assert state["verification"]["judge"] == "off" and state["verification"]["faithful"] is True
@@ -636,7 +669,7 @@ def test_the_llm_judge_is_off_by_default(monkeypatch, wf, fake_rag):
 def test_verify_answer_off_skips_the_check(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("VERIFY_ANSWER", "off")
     llm = RecordingLLM(judge="no")
-    monkeypatch.setattr(wf, "get_llm", lambda: llm)
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(DEMO_QUESTION)
     assert llm.kinds("judge") == [] and len(llm.kinds("answer")) == 1
     assert _steps(state, "verify_answer")[0]["status"] == "skipped"
@@ -660,7 +693,7 @@ INVENTED = '{"data_type": "public", "hosting_region": "eu-west", "model_type": "
 
 
 def test_parameters_the_question_does_not_state_skip_the_compliance_check(monkeypatch, wf, fake_rag):
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(extract_params=INVENTED))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=INVENTED))
     state = wf.run("How do I configure a Kubernetes horizontal pod autoscaler?")
     assert state["compliance_params"] == {} and not state["compliance_result"]
     step = _steps(state, "extract_compliance_params")[0]
@@ -671,10 +704,13 @@ def test_parameters_the_question_does_not_state_skip_the_compliance_check(monkey
 
 def test_the_llm_may_map_stated_parameters_to_values(monkeypatch, wf, fake_rag):
     raw = '{"data_type": "customer_pii", "hosting_region": "ap-south", "model_type": "self_hosted"}'
-    monkeypatch.setattr(wf, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
     state = wf.run("May we keep personal data on servers in India with an open-source model we run ourselves?")
-    assert state["compliance_params"] == {"data_type": "customer_pii", "hosting_region": "ap-south",
-                                          "model_type": "self_hosted"}
+    assert state["compliance_params"] == {
+        "data_type": "customer_pii",
+        "hosting_region": "ap-south",
+        "model_type": "self_hosted",
+    }
 
 
 def test_every_evaluation_compliance_question_states_its_parameters(wf):
@@ -684,4 +720,21 @@ def test_every_evaluation_compliance_question_states_its_parameters(wf):
 
     items = yaml.safe_load(QUESTIONS_PATH.read_text(encoding="utf-8"))
     compliance = [q["question"] for q in items if q.get("expected_verdict") in ("pass", "fail")]
-    assert compliance and all(wf._unstated_params(q) == [] for q in compliance)
+    assert compliance and all(wf.parsing.unstated_params(q) == [] for q in compliance)
+
+
+def test_run_raises_the_failing_nodes_own_exception(monkeypatch, wf, fake_rag):
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(answer=ConnectionError("Ollama went away")))
+
+    with pytest.raises(ConnectionError, match="Ollama went away"):
+        wf.run(DEMO_QUESTION)
+
+
+def test_stream_names_the_failing_node(monkeypatch, wf, fake_rag):
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(answer=ConnectionError("Ollama went away")))
+
+    with pytest.raises(wf.NodeFailedError) as failure:
+        list(wf.stream(DEMO_QUESTION))
+
+    assert failure.value.node == "synthesize_answer"
+    assert str(failure.value) == "ConnectionError: Ollama went away"

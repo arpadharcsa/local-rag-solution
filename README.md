@@ -5,8 +5,7 @@ Governance knowledge base: ADRs, runbooks, and security and AI-governance polici
 decomposes a complex question into sub-tasks, researches each one through a reusable RAG
 subgraph, runs a deterministic compliance-check tool, and answers with sources. A
 Streamlit page shows every step. It is built for a ten-minute stakeholder demo at $0
-running cost: a local open-source LLM through Ollama, with a deterministic dummy LLM as
-the fallback.
+running cost: a local open-source LLM through Ollama.
 
 ![The completed demo: agent steps, answer, sources and the FAIL compliance badge](docs/demo.png)
 
@@ -37,16 +36,15 @@ Markdown documents in `data/kb/` (7 ADRs, 7 policies, 5 runbooks).
 A plain retrieve-then-answer pipeline fails this problem in specific ways, and each
 agentic step exists for one of them. The ablation runs the 19 evaluation questions with
 one step switched off at a time (`python -m eval.ablation`;
-[eval/ablation.ollama.md](eval/ablation.ollama.md) with `llama3.2:3b`,
-[eval/ablation.md](eval/ablation.md) with the dummy LLM):
+[eval/ablation.md](eval/ablation.md), with `llama3.2:3b`):
 
-| Plain RAG failure | Agentic step | Switched off, `llama3.2:3b` | Switched off, dummy |
-|---|---|---|---|
-| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | workflow recall 1.00 → 0.92; in-scope score 0.83 → 0.79 | multi-topic score 0.92 → 0.75 |
-| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | compliance score 0.90 → 0.73 | compliance score 1.00 → 0.56 |
-| A weak search result is answered anyway | relevance grading, query rewrites, an extra broadened search, explicit "could not answer" | 0.83 → 0.82: too small to mean anything on 16 questions | no change: the dummy grader cannot profit from a rewrite |
-| The answer cites a file no search returned | `verify_answer` (citation check; rewrite once) | 0.83 → 0.82: likewise | no change |
-| All of the above off | retrieve, grade, answer | in-scope score 0.83 → 0.70, compliance 0.90 → 0.44; 2.7 instead of 4.9 LLM calls, 5.1 instead of 7.7 s per question | in-scope score 0.95 → 0.77 |
+| Plain RAG failure | Agentic step | Switched off |
+|---|---|---|
+| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | workflow recall 1.00 → 0.92; in-scope score 0.83 → 0.79 |
+| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | compliance score 0.90 → 0.73 |
+| A weak search result is answered anyway | relevance grading, query rewrites, an extra broadened search, explicit "could not answer" | 0.83 → 0.82: too small to mean anything on 16 questions |
+| The answer cites a file no search returned | `verify_answer` (citation check; rewrite once) | 0.83 → 0.82: likewise |
+| All of the above off | retrieve, grade, answer | in-scope score 0.83 → 0.70, compliance 0.90 → 0.44; 2.7 instead of 4.9 LLM calls, 5.1 instead of 7.7 s per question |
 
 Decomposition and tool-driven retrieval carry the measurable gain. The corrective loop
 and the answer check change little on this knowledge base: with the 3B grader most
@@ -81,12 +79,11 @@ flowchart LR
     RAG --> LLM[LLM client]
     WF --> LLM
     LLM --> Oll[Ollama :11434]
-    LLM -.fallback.-> Dummy[Dummy LLM]
     KB[/data/kb/*.md/] --> Ingest[ingest job] --> VS
 ```
 
 The API (`govassist.api.server`): `GET /health` (503 until the index exists), `GET /llm`
-(the LLM in use, for the mode card), `POST /ask` (the final state) and `POST /ask/stream`,
+(the model in use, or 503 with the reason it is unavailable, for the LLM status card), `POST /ask` (the final state) and `POST /ask/stream`,
 which sends one JSON line per node run, exactly the `workflow.stream()` updates, then an
 `end` line, or an `error` line naming the node that was running. The UI draws the
 "Agent steps" panel from these lines as they arrive. Interactive docs at `/docs`.
@@ -164,18 +161,14 @@ not part of the 6 above, and it runs on its own:
 - **Output:** `documents` (relevant chunks: `text`, `metadata{source, doc_type, title,
   section}`, `distance`), `rewrites_used` (0-2), `steps` (`[{name, detail}]`) and
   `no_relevant_sources` (bool; when true `documents` is empty).
-- **Grading:** in ollama mode one LLM call grades all retrieved chunks and returns a JSON
+- **Grading:** one LLM call grades all retrieved chunks and returns a JSON
   list of yes/no (`GRADE_MODE=batch`, the default; an unparseable reply falls back to one
   call per chunk, as does `GRADE_MODE=per_chunk`). Before that, a chunk whose cosine
   distance to the question is above `GRADE_MAX_DISTANCE` (0.75) is irrelevant without an
   LLM call, so an off-topic question costs no grading call at all. The cap is loose on
   purpose: the farthest relevant chunk in the evaluation set is at 0.62, the off-topic
   questions' nearest chunks at 0.79-0.90 (it was chosen on the evaluation questions
-  themselves, so a held-out set would be needed to confirm it). In dummy mode a chunk is
-  relevant when its cosine distance to the question is at most
-  `DUMMY_RELEVANCE_MAX_DISTANCE` (0.60, tuned on the sample knowledge base). With the
-  dummy grader a rewrite cannot find anything closer than the first search did, so the
-  rewrite loop only pays off with the LLM grader.
+  themselves, so a held-out set would be needed to confirm it).
 - Try it: `uv run python -m govassist.api.rag.graph "Which region may we host customer data in?"`
 
 ### Tools
@@ -205,11 +198,13 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 
 ## Design decisions
 
-- **One LLM abstraction with an automatic dummy fallback.** Every node calls
-  `get_llm().invoke(prompt_kind, prompt)`. At start-up the client pings Ollama
-  (`/api/tags`, 2 s) and checks that the model is pulled; if not, it logs a WARNING and
-  uses a deterministic `DummyLLM`. The demo never fails on stage, and the tests,
-  evaluation and load test run anywhere with no model.
+- **One LLM abstraction that fails loudly.** Every node calls
+  `get_llm().invoke(prompt_kind, prompt)`. The client pings Ollama (`/api/tags`, 2 s) and
+  checks that the model is pulled; if not, it raises `LLMUnavailableError` with the reason
+  (and the `ollama pull` command), which the API reports on `GET /llm` and the UI shows.
+  Only a working client is cached, so Ollama is probed again until it is ready. The
+  production code has no canned answers: the tests inject a deterministic test double
+  (`tests/dummy_llm.py`) behind the same `BaseLLM` interface, so they run with no model.
 - **RAG as a separate subgraph.** Retrieval, grading and bounded query rewriting are one
   reusable module with a two-key contract, so the main workflow only orchestrates and the
   subgraph can be tested and invoked on its own.
@@ -249,41 +244,33 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 
 ### With docker compose (recommended)
 
-Needs Docker only. `docker-compose.yml` runs three services built from the one
-`Dockerfile` (one target each):
+Needs Docker only. `docker-compose.yml` runs the whole stack, its LLM included; the API
+never calls an Ollama outside it. Three services are built from the one `Dockerfile` (one
+target each), two run the pinned `ollama/ollama` image:
 
-| Service | Image target | What it does |
+| Service | Image | What it does |
 |---|---|---|
-| `ingest` | `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
-| `api` | `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
-| `ui` | `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
+| `ollama` | `ollama/ollama` | The local LLM server on `:11434` (compose network only), models in the `ollama_data` volume |
+| `ollama-pull` | `ollama/ollama` | One-shot job: pulls `LLM_MODEL` (default `llama3.2:3b`, about 2 GB) into `ollama`, then exits |
+| `ingest` | target `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
+| `api` | target `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
+| `ui` | target `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
 
-`api` starts once `ingest` succeeded, `ui` once the API is healthy. The backend images
-bundle the embedding model; the first ingestion takes about a minute, later ones only
-embed new and changed files.
+`api` starts once `ingest` and `ollama-pull` succeeded, so it never starts without its
+model; `ui` starts once the API is healthy. The backend images bundle the embedding model;
+the first start downloads the LLM and the first ingestion takes about a minute, later ones
+only embed new and changed files.
 
 ```bash
-# Ollama already running on this machine (the default: the API looks for it on the Docker host)
-OLLAMA_BASE_URL=http://host.docker.internal:11434 docker compose up -d --build
-
-# dummy LLM only (no model, instant start)
-LLM_PROVIDER=dummy docker compose up -d --build
-
-# Ollama in a container next to the app (pulls the model on first start, about 2 GB)
-docker compose --profile llm up -d --build
+docker compose up -d --build
 ```
 
-`docker compose up -d --build` without variables expects the `llm` profile's Ollama at
-`http://ollama:11434`. Open <http://localhost:8501> and click the **Demo** example in the
-sidebar. If the API cannot reach Ollama, or the model is not pulled, it uses the dummy
-LLM and the sidebar shows the warning.
-
-With the `llm` profile the model may still be downloading when the API starts. The API
-then runs on the dummy LLM and probes Ollama again every 30 s (`OLLAMA_REPROBE_SECONDS`);
-once `docker compose logs ollama-pull` shows the pull finished, the next question uses the
-local model, with no restart. After editing `data/kb`, update the index with
-`docker compose run --rm ingest`. `docker compose --profile llm down` stops everything
-and keeps the volumes.
+Open <http://localhost:8501> and click the **Demo** example in the sidebar. If Ollama stops
+later, the sidebar shows "LLM: unavailable" with the reason and questions fail until it is
+back; the API probes it again on its next call, with no restart. After editing `data/kb`,
+update the index with `docker compose run --rm ingest`. `docker compose down` stops
+everything and keeps the volumes. On a Mac the `ollama` container has no GPU, so answers
+are slower than with a native Ollama (the latency numbers below were measured natively).
 
 One image on its own: `docker build --target api -t govassist-api .` (or `ingest`;
 `docker build -t govassist .` builds the `ui` image, the last stage).
@@ -301,12 +288,13 @@ uv run uvicorn govassist.api.server:app --port 8000     # backend, http://localh
 uv run govassist-ui                                     # frontend, http://localhost:8501 (2nd terminal)
 ```
 
-Without Ollama, prefix the API command with `LLM_PROVIDER=dummy`. The UI finds the API at
+Start Ollama first (see [LLM setup and trade-offs](#llm-setup-and-trade-offs)). The UI finds the API at
 `http://localhost:8000` by default (`GOVASSIST_API_URL` to change it). `govassist-ui` is
 `streamlit run packages/ui/src/govassist/ui/app.py`; run it from the repository root so
 Streamlit picks up the theme in `.streamlit/config.toml`.
 
-Tests (dummy LLM, no network; the UI tests drive the real API in-process), lint and type
+Tests (a deterministic test-double LLM from `tests/dummy_llm.py`, no network; the UI tests
+drive the real API in-process), lint and type
 check (the CI in `.github/workflows/ci.yml` runs the same three):
 
 ```bash
@@ -315,33 +303,27 @@ uv run ruff check . && uv run mypy
 ```
 
 Evaluation and load test (they write the result files quoted below; both call the
-workflow in-process, so they measure the agent, not HTTP):
+workflow in-process, so they measure the agent, not HTTP; both need the local model):
 
 ```bash
-LLM_PROVIDER=dummy uv run python -m eval.run_eval
-LLM_PROVIDER=dummy uv run python -m loadtest.run --queries 50 --concurrency 2
-LLM_PROVIDER=dummy uv run python -m eval.ablation      # one agentic step off at a time
-# the same with the local model, as committed:
-uv run python -m eval.run_eval --out eval/results.ollama.md --csv eval/results.ollama.csv
-uv run python -m eval.ablation --out eval/ablation.ollama.md
-uv run python -m loadtest.run --queries 100 --concurrency 2 --timeout 300 \
-  --out loadtest/report.ollama.md --json loadtest/report.ollama.json
+uv run python -m eval.run_eval
+uv run python -m eval.ablation      # one agentic step off at a time
+uv run python -m loadtest.run --queries 100 --concurrency 2 --timeout 300
 ```
 
 To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core`,
 `govassist-ingest`, `govassist-ui`; `uv add --dev` for a tool), then commit `uv.lock`.
 
-## LLM modes and trade-offs
+## LLM setup and trade-offs
 
-One setting chooses the provider: `LLM_PROVIDER=ollama` (the default) or
-`LLM_PROVIDER=dummy`. `LLM_MODEL` names the Ollama model (default `llama3.2:3b`) and
-`OLLAMA_BASE_URL` its address (default `http://localhost:11434`; in the api container
-`http://host.docker.internal:11434`). If ollama is chosen but unreachable, the app falls
-back to dummy with a WARNING in the log and a banner in the UI, and probes Ollama again
-every 30 s (`OLLAMA_REPROBE_SECONDS`), so a later `ollama serve` or finished pull is picked
-up without a restart.
+The app runs on a local model served by Ollama. `LLM_MODEL` names the model (default
+`llama3.2:3b`) and `OLLAMA_BASE_URL` its address: in compose always the stack's own
+`http://ollama:11434`, locally `http://localhost:11434` by default. If Ollama is
+unreachable or the model is not pulled, `GET /llm` answers 503 with the reason, the UI
+shows "LLM: unavailable", and questions fail with that error. The API probes Ollama again
+on the next call, so a later `ollama serve` or finished pull is picked up without a restart.
 
-Install the local model (once):
+For local development with uv (compose brings its own Ollama), install the model once:
 
 ```bash
 # macOS: brew install ollama   ·   Linux: curl -fsSL https://ollama.com/install.sh | sh
@@ -349,17 +331,16 @@ OLLAMA_NUM_PARALLEL=4 ollama serve   # 4 parallel requests (default 1; see the l
 ollama pull llama3.2:3b         # about 2 GB
 ```
 
-Then start the app with `LLM_PROVIDER=ollama` (or without the variable).
+Trade-offs of `llama3.2:3b`:
 
-| | `LLM_PROVIDER=ollama` (`llama3.2:3b`) | `LLM_PROVIDER=dummy` |
-|---|---|---|
-| Answer quality | Real natural-language answers and decomposition; LLM relevance grading. A 3B model can still miss details, paraphrase away key terms, and cannot judge its own answers (see Evaluation). | Canned and deterministic: decomposition by keyword split, parameters by regex, the answer is a template of the retrieved chunks. Good enough to show the flow, not to read as advice. |
-| Latency | About 7 s median per question for one user on an Apple M4 (10 s at 2 concurrent users; see the load test). About 5 LLM calls per question; the answer is the longest. Measured with Ollama running natively; the `ollama` container in compose has no GPU on a Mac, so expect slower answers there. | Milliseconds per question after the embedding model has loaded. |
-| Needs | Ollama running, the model pulled, about 4 GB RAM free. | Nothing. |
-| Cost, network | $0; only `localhost:11434`, no API key. | $0; no network. |
-| Use for | The live demo. | Tests, evaluation, load test, and the on-stage fallback. |
+| | `llama3.2:3b` on Ollama |
+|---|---|
+| Answer quality | Real natural-language answers and decomposition; LLM relevance grading. A 3B model can still miss details, paraphrase away key terms, and cannot judge its own answers (see Evaluation). |
+| Latency | About 7 s median per question for one user on an Apple M4 (10 s at 2 concurrent users; see the load test). About 5 LLM calls per question; the answer is the longest. Measured with Ollama running natively; the `ollama` container in compose has no GPU on a Mac, so expect slower answers there. |
+| Needs | Ollama running, the model pulled, about 4 GB RAM free. |
+| Cost, network | $0; only `localhost:11434`, no API key. |
 
-The compliance verdict is identical in both modes: it never comes from the LLM.
+The compliance verdict never comes from the LLM: the same parameters always give the same verdict.
 
 Behaviour switches (environment variables, read on every run; the ablation in
 `eval/ablation.py` uses them):
@@ -397,22 +378,20 @@ What is measured, all deterministic:
   from the retrieved chunks); it never changes the scores. "Answers the workflow's own
   check found supported" in the report is `verify_answer`'s verdict.
 
-Committed runs, 19 questions each, 0 errors: [eval/results.md](eval/results.md) with the
-**dummy LLM** (deterministic, reproducible anywhere: **Overall score: 0.96**) and
-[eval/results.ollama.md](eval/results.ollama.md) with **`llama3.2:3b`** on Ollama (an
-Apple M4). "Before" is the Ollama run of the code before the agentic changes below (kept
-for comparison, not committed as a file).
+Committed run, 19 questions, 0 errors: [eval/results.md](eval/results.md) with
+**`llama3.2:3b`** on Ollama (an Apple M4): **Overall score: 0.86**. "Before" is the run of
+the code before the agentic changes below (kept for comparison, not committed as a file).
 
-| Metric | Ollama, before | Ollama, now | Dummy, now |
-|---|---|---|---|
-| Overall score | 0.71 | **0.86** | 0.96 |
-| Answer score, in-scope (16) | 0.78 | **0.83** | 0.95 |
-| single-topic / multi-topic / compliance | 0.89 / 0.68 / 0.77 | 0.93 / 0.69 / 0.90 | 0.94 / 0.92 / 1.00 |
-| Compliance verdict correct (status and failed rules) | 4/4 | 4/4 | 4/4 |
-| Out-of-scope questions abstained | 1/3 | **3/3** | 3/3 |
-| False abstentions on in-scope questions | 0/16 | 0/16 | 0/16 |
-| Workflow recall of expected files | 0.93 | **1.00** | 1.00 |
-| Mean / max seconds per question | 16.8 / 64.5 | **7.9 / 21.1** | 0.05 / 0.31 |
+| Metric | Before | Now |
+|---|---|---|
+| Overall score | 0.71 | **0.86** |
+| Answer score, in-scope (16) | 0.78 | **0.83** |
+| single-topic / multi-topic / compliance | 0.89 / 0.68 / 0.77 | 0.93 / 0.69 / 0.90 |
+| Compliance verdict correct (status and failed rules) | 4/4 | 4/4 |
+| Out-of-scope questions abstained | 1/3 | **3/3** |
+| False abstentions on in-scope questions | 0/16 | 0/16 |
+| Workflow recall of expected files | 0.93 | **1.00** |
+| Mean / max seconds per question | 16.8 / 64.5 | **7.9 / 21.1** |
 
 | Retrieval (recall of expected files) | Search, question as asked | RAG subgraph | Full workflow |
 |---|---|---|---|
@@ -423,8 +402,8 @@ for comparison, not committed as a file).
 Conclusions:
 
 - **Retrieval is no longer the weak part; the small model's wording is.** The workflow
-  now cites every expected file (recall 1.00 in both modes). Multi-topic answers still
-  score 0.69 with Ollama: they cite the right sources but `llama3.2:3b` paraphrases
+  now cites every expected file (recall 1.00). Multi-topic answers still
+  score 0.69: they cite the right sources but `llama3.2:3b` paraphrases
   away the expected terms (Q09, Q11 and Q12 keyword scores are 0). A larger model is the
   lever there, not more retrieval.
 - **Decomposition is what makes multi-document questions work.** One search over the
@@ -452,9 +431,6 @@ Conclusions:
   statements flagged supported ones. `verify_answer` therefore runs only its
   deterministic citation check by default (`VERIFY_JUDGE=on` adds the LLM judge for a
   larger model), and the evaluation's `--judge` column is not reported here.
-- The dummy numbers measure the pipeline, not language: its answer is a template of the
-  retrieved chunks, so its keyword half rose from 0.89 to 0.95 partly because the
-  answer prompt now carries 500 instead of 200 characters per chunk.
 
 ## Load-test results
 
@@ -463,11 +439,12 @@ from the evaluation questions (seed 42), C worker threads calling `workflow.run`
 in-process. The embedding model and the index are loaded before timing starts
 (`ingest.warm_up()`). Latency statistics cover the successful queries.
 
-### With `llama3.2:3b` on Ollama
-
-Committed run: [loadtest/report.ollama.md](loadtest/report.ollama.md) (and `.json`): 100
-queries, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, on an Apple M4 (24 GB). "Before" is the
-code before the optimizations below, on the same machine and question sample.
+Committed run with `llama3.2:3b`: [loadtest/report.md](loadtest/report.md) (and
+`loadtest/report.json`): 100 queries, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, on an Apple
+M4 (24 GB). Total duration 561.6 s, 100 successes, 0 errors, throughput 0.18 successful
+queries/s, p50 10.067 s, p95 22.649 s, max 25.715 s. Main bottleneck: **LLM calls**
+(`llm_calls`). "Before" is the code before the optimizations below, on the same machine
+and question sample.
 
 | Code | `OLLAMA_NUM_PARALLEL` | Concurrency | Queries | Errors | Throughput (q/s) | p50 | p95 | p99 | Max | LLM calls / query |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -521,20 +498,6 @@ Optimization suggestions:
 
 - **Done: cut the LLM calls and let Ollama decode in parallel.** Batch grading, the distance gate, the LLM-free abstention and the tighter decompose prompt, plus `OLLAMA_NUM_PARALLEL=4` (set in `docker-compose.yml`). At concurrency 2 over 100 queries: throughput 0.081 → 0.178 q/s (2.2x), median 19.8 → 10.1 s, p99 117.4 → 24.4 s, 0 errors.
 - **Next: stream the answer and cache it.** Streaming `answer` tokens into the UI cuts the perceived wait to the first words (the 5.3 s is generation); a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller quantisation is the lever.
-
-### With the dummy LLM
-
-[loadtest/report.md](loadtest/report.md) (and `loadtest/report.json`): 50 queries,
-concurrency 2, dummy LLM, so the numbers measure the pipeline without a model. Total
-duration 1.09 s, 50 successes, 0 errors, throughput 45.95 successful queries/s, p50
-0.016 s, p95 0.134 s, max 0.297 s. Main bottleneck: **Retrieval** (0.032 s per query,
-embedding the query and the vector search).
-
-The first dummy run found a correctness bug rather than a slow stage: 2 of 50 queries
-failed (`KeyError`, `AttributeError`) because the first concurrent queries raced on the
-lazily created Chroma client and embedding model, and the cold start cost about 4 s
-(max latency 4.062 s). The client and model are now created once behind a lock and
-warmed up before serving; no run since has had an error.
 
 ## Limitations
 

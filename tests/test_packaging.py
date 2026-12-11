@@ -7,10 +7,10 @@ it; the README holds every required section with the committed numbers. The cont
 build itself and the "newcomer follows the README" walk are manual checks (QA strategy,
 section 5).
 """
+
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -31,7 +31,7 @@ README_SECTIONS = (
     "Architecture",
     "Design decisions",
     "Run",
-    "LLM modes and trade-offs",
+    "LLM setup and trade-offs",
     "Evaluation results",
     "Load-test results",
     "Limitations",
@@ -81,9 +81,7 @@ def _section(readme: str, title: str) -> str:
 def _stages(dockerfile: str) -> dict[str, list[tuple[str, str]]]:
     """Stage name -> its instructions (FROM line included); ARG defaults are substituted."""
     instructions = _instructions(dockerfile)
-    args = dict(
-        a.split("=", 1) for kw, a in instructions if kw == "ARG" and "=" in a
-    )
+    args = dict(a.split("=", 1) for kw, a in instructions if kw == "ARG" and "=" in a)
     stages: dict[str, list[tuple[str, str]]] = {}
     current: list[tuple[str, str]] = []
     for kw, rest in instructions:
@@ -101,6 +99,15 @@ def _chain(stages: dict[str, list[tuple[str, str]]], name: str) -> list[tuple[st
     own = stages[name]
     parent = own[0][1].split()[0]
     return (_chain(stages, parent) if parent in stages else [own[0]]) + own[1:]
+
+
+def _image(stages: dict[str, list[tuple[str, str]]], name: str) -> list[tuple[str, str]]:
+    """``_chain`` plus the chains of every stage the image copies from (``COPY --from=<stage>``)."""
+    instructions = _chain(stages, name)
+    copied_from = re.findall(r"--from=(\S+)", _args(instructions, "COPY"))
+    for stage in dict.fromkeys(s for s in copied_from if s in stages):
+        instructions += _image(stages, stage)
+    return instructions
 
 
 def _args(instructions: list[tuple[str, str]], keyword: str) -> str:
@@ -129,7 +136,7 @@ def test_dockerfile_installs_from_the_lockfile_with_uv():
         "api": ("govassist-api",),
         "ui": ("govassist-ui",),
     }.items():
-        runs = _args(_chain(stages, target), "RUN")
+        runs = _args(_image(stages, target), "RUN")
         assert "uv sync --frozen --no-dev" in runs, f"{target} does not install from uv.lock"
         for package in packages:
             assert f"--package {package}" in runs, f"{target} does not install {package}"
@@ -146,7 +153,7 @@ def _copy_sources(instructions: list[tuple[str, str]]) -> list[str]:
 
 
 def test_dockerfile_ui_image_holds_no_backend():
-    ui = _chain(_stages(_text(DOCKERFILE)), "ui")
+    ui = _image(_stages(_text(DOCKERFILE)), "ui")
     runs = _args(ui, "RUN")
     assert "govassist-api" not in runs and "SentenceTransformer" not in runs
     for source in _copy_sources(ui):
@@ -158,32 +165,32 @@ def test_dockerfile_ui_image_holds_no_backend():
 def test_dockerfile_bakes_the_embedding_model_at_build_time():
     stages = _stages(_text(DOCKERFILE))
     for target in ("ingest", "api"):
-        runs = _args(_chain(stages, target), "RUN")
+        runs = _args(_image(stages, target), "RUN")
         assert "all-MiniLM-L6-v2" in runs and "SentenceTransformer" in runs
 
 
 def test_dockerfile_targets_copy_what_they_run_and_start_it():
     stages = _stages(_text(DOCKERFILE))
 
-    ingest = _chain(stages, "ingest")
+    ingest = _image(stages, "ingest")
     assert "data/" in _args(ingest, "COPY") and "packages/ingest/" in _args(ingest, "COPY")
     assert "govassist.ingest" in _args(ingest, "CMD")
 
-    api = _chain(stages, "api")
+    api = _image(stages, "api")
     assert "packages/api/" in _args(api, "COPY")
     assert "8000" in _args(api, "EXPOSE")
     assert "uvicorn" in _args(api, "CMD") and "govassist.api.server:app" in _args(api, "CMD")
 
-    ui = _chain(stages, "ui")
+    ui = _image(stages, "ui")
     assert "packages/ui/" in _args(ui, "COPY") and ".streamlit" in _args(ui, "COPY")
     assert "8501" in _args(ui, "EXPOSE")
     cmd = _args(ui, "CMD")
     assert "govassist-ui" in cmd and "8501" in cmd and "0.0.0.0" in cmd
 
 
-def test_dockerfile_defaults_ollama_to_the_docker_host():
+def test_dockerfile_defaults_ollama_to_the_stack_service():
     envs = _args(_chain(_stages(_text(DOCKERFILE)), "api"), "ENV")
-    assert re.search(r"OLLAMA_BASE_URL[= ]\"?http://host\.docker\.internal:11434", envs)
+    assert re.search(r"OLLAMA_BASE_URL[= ]\"?http://ollama:11434", envs)
 
 
 def test_dockerignore_keeps_local_state_out_of_the_image():
@@ -204,7 +211,13 @@ def test_compose_builds_each_service_from_its_target():
     for name in ("ingest", "api", "ui"):
         build = services[name]["build"]
         assert build["context"] == "." and build["target"] == name
-        assert not services[name].get("profiles"), f"{name} must start without any profile"
+
+
+def test_compose_starts_every_service_without_a_profile():
+    services = _compose()["services"]
+    assert {"ingest", "api", "ui", "ollama", "ollama-pull"} <= set(services)
+    for name, service in services.items():
+        assert not service.get("profiles"), f"{name} must start without any profile"
 
 
 def test_compose_runs_ingestion_before_the_api_on_a_shared_index_volume():
@@ -223,19 +236,18 @@ def test_compose_serves_the_ui_on_8501_against_the_api():
     assert any(str(p).startswith("8501:8501") for p in ui["ports"])
     assert ui["environment"]["GOVASSIST_API_URL"] == "http://api:8000"
     assert ui["depends_on"]["api"]["condition"] == "service_healthy"
-    assert "/health" in " ".join(services["api"]["healthcheck"]["test"])
+    # The healthcheck lives in the api image, so compose and plain `docker run` share it.
+    assert "/health" in _args(_chain(_stages(_text(DOCKERFILE)), "api"), "HEALTHCHECK")
     assert not services["api"].get("ports"), "the API stays on the compose network"
 
 
-def test_compose_api_reaches_ollama_on_the_host():
-    api = _compose()["services"]["api"]
-    assert "host.docker.internal:host-gateway" in api.get("extra_hosts", [])
-
-
-def test_compose_ollama_service_is_optional():
+def test_compose_api_uses_only_the_stack_ollama_once_the_model_is_pulled():
     services = _compose()["services"]
-    assert "ollama" in services
-    assert services["ollama"].get("profiles"), "the ollama service must sit behind a profile"
+    api = services["api"]
+    assert api["environment"]["OLLAMA_BASE_URL"] == "http://ollama:11434"
+    assert "extra_hosts" not in api, "the API must not reach an Ollama outside the stack"
+    assert api["depends_on"]["ollama-pull"]["condition"] == "service_completed_successfully"
+    assert services["ollama-pull"]["depends_on"]["ollama"]["condition"] == "service_healthy"
 
 
 # --- README (USR-003-03/AC-3, USR-001-03/AC-3) ------------------------------
@@ -255,7 +267,6 @@ def test_readme_architecture_embeds_the_workflow_diagram_and_rag_contract():
     mermaid = subprocess.run(
         [sys.executable, "-c", "from govassist.api import workflow; print(workflow.export_mermaid())"],
         cwd=ROOT,
-        env={**os.environ, "LLM_PROVIDER": "dummy"},
         capture_output=True,
         text=True,
         timeout=120,
@@ -265,9 +276,7 @@ def test_readme_architecture_embeds_the_workflow_diagram_and_rag_contract():
     assert "```mermaid" in _section(readme, "Architecture")
     assert mermaid.strip() in readme, "README diagram is not export_mermaid()'s output"
     architecture = _section(readme, "Architecture")
-    contract = (
-        "rag_graph", "question", "documents", "rewrites_used", "steps", "no_relevant_sources"
-    )
+    contract = ("rag_graph", "question", "documents", "rewrites_used", "steps", "no_relevant_sources")
     for key in contract:
         assert key in architecture, f"RAG subgraph contract misses {key}"
     assert "check_compliance" in architecture
@@ -277,7 +286,6 @@ def test_readme_run_guide_has_docker_and_local_commands():
     run = _section(_text(README), "Run")
     for command in (
         "docker compose up -d --build",
-        "LLM_PROVIDER=dummy docker compose up -d --build",
         "docker compose run --rm ingest",
         "uv sync",
         "uv run python -m govassist.ingest",
@@ -289,10 +297,9 @@ def test_readme_run_guide_has_docker_and_local_commands():
     assert "pip install" not in run
 
 
-def test_readme_llm_section_explains_install_switch_and_trade_offs():
-    llm = _section(_text(README), "LLM modes and trade-offs")
+def test_readme_llm_section_explains_install_and_trade_offs():
+    llm = _section(_text(README), "LLM setup and trade-offs")
     assert "ollama pull llama3.2:3b" in llm
-    assert "LLM_PROVIDER=dummy" in llm and "LLM_PROVIDER=ollama" in llm
     assert "OLLAMA_BASE_URL" in llm
     lowered = llm.lower()
     assert "latency" in lowered and "quality" in lowered
@@ -304,7 +311,7 @@ def test_readme_evaluation_numbers_match_the_committed_results():
     section = _section(_text(README), "Evaluation results")
     assert overall in section
     assert "eval/results.md" in section
-    assert "dummy" in section.lower(), "README must say which LLM mode produced the numbers"
+    assert "llama3.2:3b" in section, "README must say which model produced the numbers"
 
 
 def test_readme_load_test_numbers_match_the_committed_report():
@@ -348,4 +355,4 @@ def test_demo_script_walks_the_ten_minute_storyline():
     assert "demo" in lowered and "example" in lowered  # click the Demo example
     assert "steps" in lowered and "sources" in lowered
     assert "fail" in lowered and "badge" in lowered  # ends on the red FAIL badge
-    assert "LLM_PROVIDER=dummy" in script  # the fallback if the model is not ready
+    assert "demo.png" in script  # the fallback if the model is not ready

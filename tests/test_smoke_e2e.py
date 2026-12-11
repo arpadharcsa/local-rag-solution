@@ -4,6 +4,7 @@ and the main workflow in dummy mode (USR-002-01, USR-002-02/AC-4).
 This is also the contract test for the state keys the UI, eval and load test read:
 ``steps``, ``sources``, ``timings`` and ``compliance_result``.
 """
+
 import pytest
 
 from tests.helpers import DEMO_QUESTION

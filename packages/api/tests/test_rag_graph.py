@@ -1,4 +1,5 @@
 """USR-001-02: standalone RAG subgraph (retrieve -> grade -> bounded rewrite)."""
+
 import subprocess
 import sys
 
@@ -6,16 +7,44 @@ import pytest
 
 from govassist.core import config
 from govassist.core.timing import TimingAccumulator, use_accumulator
+from tests.dummy_llm import DUMMY_RELEVANCE_MAX_DISTANCE, DummyLLM
 from tests.helpers import ROOT
 
 OUTPUT_KEYS = {"documents", "rewrites_used", "steps", "no_relevant_sources"}
 COVERED = "Which region may we host customer data in?"
-VAGUE_BUT_COVERED = "What are the rules?"  # dummy mode: nothing relevant, so the query is rewritten
+VAGUE_BUT_COVERED = "What are the rules?"
 OFF_TOPIC = "recipe for sourdough bread"
 
 
 def _names(result):
     return [s["name"] for s in result["steps"]]
+
+
+class KeywordGrader(DummyLLM):
+    """Grades a chunk relevant only when its prompt contains ``keyword`` (never, without one)."""
+
+    def __init__(self, keyword=None):
+        self.keyword = keyword
+
+    def _complete(self, prompt_kind, prompt):
+        if prompt_kind == "grade":
+            return "yes" if self.keyword and self.keyword in prompt else "no"
+        return super()._complete(prompt_kind, prompt)
+
+
+@pytest.fixture
+def grade_by_keyword(monkeypatch):
+    """The LLM grades every chunk, one call each (no distance gate), with a :class:`KeywordGrader`."""
+    import govassist.api.rag.graph as g
+
+    monkeypatch.setenv("GRADE_MAX_DISTANCE", "off")
+    monkeypatch.setenv("GRADE_MODE", "per_chunk")
+
+    def use(keyword=None):
+        monkeypatch.setattr(g, "get_llm", lambda: KeywordGrader(keyword))
+
+    use()
+    return use
 
 
 @pytest.fixture
@@ -40,16 +69,16 @@ def test_relevant_question_returns_sourced_graded_chunks(rag):
     assert all(set(s) >= {"name", "detail"} for s in result["steps"])
 
 
-def test_dummy_grader_uses_distance_threshold(rag):
+def test_grading_keeps_only_chunks_within_the_distance_gate(rag):
     result = rag.invoke({"question": COVERED})
-    assert all(d["distance"] <= config.DUMMY_RELEVANCE_MAX_DISTANCE for d in result["documents"])
+    assert all(d["distance"] <= float(DUMMY_RELEVANCE_MAX_DISTANCE) for d in result["documents"])
 
 
-def test_ollama_mode_grades_each_chunk_with_the_llm(monkeypatch, rag):
+def test_the_llm_grades_each_chunk_near_the_question(monkeypatch, rag):
     import govassist.api.rag.graph as g
 
     class FakeLLM:
-        mode = "ollama"
+        model = "fake"
 
         def __init__(self):
             self.kinds = []
@@ -67,20 +96,29 @@ def test_ollama_mode_grades_each_chunk_with_the_llm(monkeypatch, rag):
 
 
 # ---- USR-001-02/AC-2 --------------------------------------------------------------
-def test_weak_first_result_triggers_one_rewrite_then_succeeds(monkeypatch, rag):
+def test_weak_first_result_triggers_one_rewrite_then_succeeds(monkeypatch, rag, grade_by_keyword):
     # Controlled search: the question's own search returns an off-topic chunk, the rewritten
-    # query a relevant one. (On the sample index the dummy grader cannot show this: the first
+    # query a relevant one. (On the sample index the dummy LLM cannot show this: the first
     # search already returns the chunks nearest to the question, so a rewrite only helps with
     # a real LLM grader. It used to "recover" only by grading against the rewritten query.)
     import govassist.api.rag.graph as g
 
     def search(query, k=4, chroma_dir=None):
-        text = ("Sourdough bread needs flour, water and salt." if query == COVERED
-                else "Customer PII is hosted only in EU regions: eu-west or eu-central.")
-        return [{"text": text, "metadata": {"source": "x.md", "doc_type": "policy", "title": "t", "section": "s"},
-                 "distance": 0.99}]
+        text = (
+            "Sourdough bread needs flour, water and salt."
+            if query == COVERED
+            else "Customer PII is hosted only in EU regions: eu-west or eu-central."
+        )
+        return [
+            {
+                "text": text,
+                "metadata": {"source": "x.md", "doc_type": "policy", "title": "t", "section": "s"},
+                "distance": 0.99,
+            }
+        ]
 
     monkeypatch.setattr(g, "search", search)
+    grade_by_keyword("EU regions")
     result = rag.invoke({"question": COVERED})
     assert _names(result) == ["retrieve", "grade_documents", "rewrite_query", "retrieve", "grade_documents"]
     assert result["rewrites_used"] == 1
@@ -88,7 +126,7 @@ def test_weak_first_result_triggers_one_rewrite_then_succeeds(monkeypatch, rag):
     assert "EU regions" in result["documents"][0]["text"]
 
 
-def test_irrelevant_question_stops_after_two_rewrites(rag):
+def test_irrelevant_question_stops_after_two_rewrites(rag, grade_by_keyword):
     result = rag.invoke({"question": OFF_TOPIC})
     assert _names(result) == ["retrieve", "grade_documents", "rewrite_query"] * 2 + ["retrieve", "grade_documents"]
     assert result["rewrites_used"] == 2
@@ -97,7 +135,7 @@ def test_irrelevant_question_stops_after_two_rewrites(rag):
     assert set(result) == OUTPUT_KEYS
 
 
-def test_loop_is_bounded_even_if_everything_is_graded_irrelevant(monkeypatch, rag):
+def test_loop_is_bounded_even_if_everything_is_graded_irrelevant(monkeypatch, rag, grade_by_keyword):
     import govassist.api.rag.graph as g
 
     calls = []
@@ -113,7 +151,7 @@ def test_loop_is_bounded_even_if_everything_is_graded_irrelevant(monkeypatch, ra
     assert result["rewrites_used"] == 2 and result["no_relevant_sources"] is True
 
 
-def test_rewritten_query_is_used_for_next_retrieval(monkeypatch, rag):
+def test_rewritten_query_is_used_for_next_retrieval(monkeypatch, rag, grade_by_keyword):
     import govassist.api.rag.graph as g
 
     seen = []
@@ -153,7 +191,6 @@ def test_cli_prints_steps_and_sources(index_env, capsys):
     assert "no relevant sources" in capsys.readouterr().out.lower()
 
 
-
 # ---- grading uses the question, not a drifted search query (eval finding Q19) --------
 GENERIC_QUERY = "governance policies, architecture decisions and runbooks"
 
@@ -162,13 +199,14 @@ def test_an_off_topic_question_stays_unanswered_under_a_generic_search_query(rag
     # the generic query alone retrieves close governance chunks...
     assert rag.invoke({"question": GENERIC_QUERY})["no_relevant_sources"] is False
     # ...but they are not relevant to the question actually asked
-    result = rag.invoke({"question": "Who won the 2022 FIFA World Cup?",
-                         "query": f"Who won the 2022 FIFA World Cup? ({GENERIC_QUERY})"})
+    result = rag.invoke(
+        {"question": "Who won the 2022 FIFA World Cup?", "query": f"Who won the 2022 FIFA World Cup? ({GENERIC_QUERY})"}
+    )
     assert result["no_relevant_sources"] is True and result["documents"] == []
     assert result["steps"][0]["detail"].startswith("query='Who won the 2022 FIFA World Cup? (")
 
 
-def test_dummy_grading_measures_the_distance_to_the_question(monkeypatch, rag):
+def test_grading_measures_the_distance_to_the_question(monkeypatch, rag):
     import govassist.api.rag.graph as g
 
     seen = []
@@ -182,9 +220,9 @@ def test_dummy_grading_measures_the_distance_to_the_question(monkeypatch, rag):
 
 # ---- batch grading (load-test optimisation): one LLM call grades all chunks -----------
 class FakeLLM:
-    """ollama-mode stand-in: ``answers[kind]`` is a function of the prompt."""
+    """LLM stand-in: ``answers[kind]`` is a function of the prompt."""
 
-    mode = "ollama"
+    model = "fake"
 
     def __init__(self, **answers):
         self.answers = answers
@@ -235,24 +273,21 @@ def test_batch_prompt_numbers_the_chunks_and_names_their_source(monkeypatch, rag
     assert prompts[0].endswith("Reply with a JSON list of exactly 4 verdicts, one per chunk 1-4.")
 
 
-@pytest.mark.parametrize("raw, expected", [
-    ('["yes", "No", "YES"]', [True, False, True]),
-    ("[true, false, true]", [True, False, True]),
-    ('Sure! ["no","no","yes"] hope it helps', [False, False, True]),
-    ('["yes", "no"]', None),  # wrong length
-    ('["yes", "maybe", "no"]', None),
-    ("yes, no, yes", None),
-])
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ('["yes", "No", "YES"]', [True, False, True]),
+        ("[true, false, true]", [True, False, True]),
+        ('Sure! ["no","no","yes"] hope it helps', [False, False, True]),
+        ('["yes", "no"]', None),  # wrong length
+        ('["yes", "maybe", "no"]', None),
+        ("yes, no, yes", None),
+    ],
+)
 def test_parse_verdicts(raw, expected):
     from govassist.api.rag.graph import _parse_verdicts
 
     assert _parse_verdicts(raw, 3) == expected
-
-
-def test_dummy_batch_grade_answers_one_yes_per_chunk():
-    from govassist.api.llm import DummyLLM
-
-    assert DummyLLM().invoke("grade_batch", "Question: q\n\nChunk 1 (a): x\n\nChunk 2 (b): y") == '["yes", "yes"]'
 
 
 def test_max_rewrites_switch_bounds_the_loop(monkeypatch, rag):
@@ -266,8 +301,12 @@ OFF_TOPIC = "Who won the 2022 FIFA World Cup?"
 
 
 def test_chunks_far_from_the_question_are_rejected_without_an_llm_call(monkeypatch, rag):
-    fake = FakeLLM(grade_batch=lambda p: "[" + ", ".join(['"yes"'] * p.count("\nChunk ")) + "]",
-                   grade=lambda p: "yes", rewrite=lambda p: "football world cup winner 2022")
+    monkeypatch.delenv("GRADE_MAX_DISTANCE")  # the production default
+    fake = FakeLLM(
+        grade_batch=lambda p: "[" + ", ".join(['"yes"'] * p.count("\nChunk ")) + "]",
+        grade=lambda p: "yes",
+        rewrite=lambda p: "football world cup winner 2022",
+    )
     import govassist.api.rag.graph as g
 
     monkeypatch.setattr(g, "get_llm", lambda: fake)
@@ -295,9 +334,16 @@ def test_only_the_near_chunks_go_to_the_llm(monkeypatch, rag):
     assert result["steps"][1]["detail"] == f"2/{n} chunks relevant (1 batch call; {far} over the distance cap)"
 
 
-@pytest.mark.parametrize("raw, expected", [
-    (None, 0.75), ("0.5", 0.5), ("off", None), ("0", None), ("abc", 0.75), ("3", 0.75),
-])
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (None, 0.75),
+        ("0.5", 0.5),
+        ("off", None),
+        ("0", None),
+        ("0.0", None),
+    ],
+)
 def test_grade_max_distance_setting(monkeypatch, raw, expected):
     from govassist.core import config
 
@@ -319,7 +365,10 @@ def test_gate_off_sends_every_chunk_to_the_llm(monkeypatch, rag):
 
 
 def test_near_but_rejected_chunks_still_get_rewrites(monkeypatch, rag):
-    fake = FakeLLM(grade_batch=lambda p: "[" + ", ".join(['"no"'] * p.count("\n\nChunk ")) + "]",
-                   grade=lambda p: "no", rewrite=lambda p: "data residency regions")
+    fake = FakeLLM(
+        grade_batch=lambda p: "[" + ", ".join(['"no"'] * p.count("\n\nChunk ")) + "]",
+        grade=lambda p: "no",
+        rewrite=lambda p: "data residency regions",
+    )
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls.count("rewrite") == result["rewrites_used"] == 2

@@ -21,6 +21,7 @@ dev = [
     "mypy==1.19.1",
     "types-PyYAML",
     "httpx==0.29.0",
+    "pytest-cov==7.1.0",
 ]
 
 [tool.uv]
@@ -49,18 +50,31 @@ line-length = 120
 extend-exclude = [".chroma"]
 
 [tool.ruff.lint]
-# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify
-select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify, blind except, complexity,
+# returns, naming, pathlib, unused noqa, docstrings (CLAUDE.md: one on every public module,
+# class and function), annotations
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "BLE", "C90", "RET", "N", "PTH", "RUF100", "D", "ANN"]
 ignore = [
+    "D105",   # magic methods document themselves
+    "D401",   # docstrings here describe what a function returns ("The ...") as often as what it does
     "E731",   # small lambdas as test fakes read better than nested defs
     "SIM105", # try/except/pass is clearer than contextlib.suppress in these few places
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["B011"]
-"packages/*/tests/*" = ["B011"]
+# Tests are named for the behaviour they check and their fakes are typed by use: no
+# docstring or annotation rules there.
+"tests/*" = ["B011", "D", "ANN"]
+"packages/*/tests/*" = ["B011", "D", "ANN"]
+"conftest.py" = ["D", "ANN"]
 "packages/ui/src/govassist/ui/theme.py" = ["E501"]   # one CSS rule per line reads better than wrapped f-strings
 "packages/ui/tests/test_theme.py" = ["E501"]         # embedded design-token JSON
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.ruff.lint.isort]
 known-first-party = ["govassist", "eval", "loadtest", "tests"]
@@ -73,10 +87,19 @@ files = [
     "packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src",
     "eval", "loadtest",
 ]
-ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
 check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "govassist.*"
+disallow_untyped_defs = true   # CLAUDE.md: type hints on every function
+
+[[tool.mypy.overrides]]
+# Third-party packages without type information: only these are exempt, so a mistyped
+# import elsewhere still fails.
+module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.*", "pandas.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "packages"]
@@ -84,3 +107,13 @@ testpaths = ["tests", "packages"]
 # folder name; the root conftest.py and tests/helpers.py are shared by all of them.
 addopts = ["--import-mode=importlib"]
 pythonpath = ["."]
+
+[tool.coverage.run]
+# Folders, not package names: the Streamlit page runs under AppTest without being imported,
+# and only a folder source measures it (or reports it at 0% when no test runs it).
+source = ["packages/core/src", "packages/ingest/src", "packages/api/src", "packages/ui/src", "eval", "loadtest"]
+
+[tool.coverage.report]
+fail_under = 90   # CI fails below this (uv run pytest --cov)
+show_missing = true
+skip_covered = true

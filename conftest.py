@@ -1,18 +1,23 @@
 """Shared fixtures for every test folder (tests/ and packages/*/tests/).
 
-All tests run with the dummy LLM and a throw-away index. Constants shared by test files
-live in :mod:`tests.helpers`.
+All tests run with the test double :class:`tests.dummy_llm.DummyLLM` in place of Ollama,
+and a throw-away index. Constants shared by test files live in :mod:`tests.helpers`.
 """
+
 import pytest
 
+from tests.dummy_llm import DUMMY_RELEVANCE_MAX_DISTANCE, DummyLLM
 from tests.helpers import KB_DIR
 
 
 @pytest.fixture(autouse=True)
 def _dummy_llm(monkeypatch):
+    """``get_llm()`` serves the dummy instead of connecting to Ollama."""
     from govassist.api import llm
 
-    monkeypatch.setenv("LLM_PROVIDER", "dummy")
+    monkeypatch.setattr(llm, "_connect", lambda model, base_url: DummyLLM())
+    # The dummy says "yes" to every chunk: the distance gate decides relevance instead.
+    monkeypatch.setenv("GRADE_MAX_DISTANCE", DUMMY_RELEVANCE_MAX_DISTANCE)
     monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
     llm.reset_llm_cache()
     yield

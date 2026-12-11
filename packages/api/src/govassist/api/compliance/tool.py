@@ -21,6 +21,7 @@ Result on a missing or unsupported value (no ``status`` key)::
     {"error": "invalid_parameter", "parameter": <name>, "allowed_values": [...],
      "message": <readable sentence>}
 """
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -77,6 +78,7 @@ def _check_compliance(
         hosting_region: eu-west, eu-central, us-east or ap-south.
         model_type: self_hosted or third_party_api.
         scenario: planned_solution (default) or incident.
+
     """
     params = {
         "data_type": data_type,
@@ -106,7 +108,7 @@ def _check_compliance(
 class _CallableTool(StructuredTool):
     """A LangChain tool that can also be called like the plain function it wraps."""
 
-    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    def __call__(self, *args: str | None, **kwargs: str | None) -> dict[str, Any]:
         return self.func(*args, **kwargs)  # type: ignore[misc]  # func is set by from_function
 
 

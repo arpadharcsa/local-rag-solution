@@ -10,6 +10,7 @@ some agentic steps switched off through the ablation switches of
 :mod:`govassist.core.config` (environment variables, read at call time). The compliance tool
 runs in every configuration: its verdict is deterministic and does not depend on them.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,7 @@ from eval.run_eval import (
     COMPLIANCE,
     OUT_OF_SCOPE,
     QUESTIONS_PATH,
-    _llm_mode,
+    _llm_model,
     _mean,
     _ratio,
     _warm_up,
@@ -39,8 +40,13 @@ from eval.run_eval import (
 logger = logging.getLogger(__name__)
 
 ABLATION_MD = Path(__file__).resolve().parent / "ablation.md"
-_ALL_OFF = {"DECOMPOSE": "off", "MAX_REWRITES": "0", "EXTRA_SEARCH": "off", "RULE_EVIDENCE": "off",
-            "VERIFY_ANSWER": "off"}
+_ALL_OFF = {
+    "DECOMPOSE": "off",
+    "MAX_REWRITES": "0",
+    "EXTRA_SEARCH": "off",
+    "RULE_EVIDENCE": "off",
+    "VERIFY_ANSWER": "off",
+}
 CONFIGS: dict[str, tuple[str, dict[str, str]]] = {
     "full": ("Full agentic workflow", {}),
     "no_decompose": ("No decomposition", {"DECOMPOSE": "off"}),
@@ -91,8 +97,9 @@ def run_config(items: list[dict[str, Any]], run_fn: RunFn, overrides: dict[str, 
         rows = evaluate(items, counted)
     in_scope = [r for r in rows if r["category"] != OUT_OF_SCOPE]
     metrics = summary_metrics(rows)
-    by_category = {c: _mean([r["score"] for r in rows if r["category"] == c])
-                   for c in ("single-topic", "multi-topic", COMPLIANCE)}
+    by_category = {
+        c: _mean([r["score"] for r in rows if r["category"] == c]) for c in ("single-topic", "multi-topic", COMPLIANCE)
+    }
     return {
         **metrics,
         "by_category": by_category,
@@ -102,14 +109,26 @@ def run_config(items: list[dict[str, Any]], run_fn: RunFn, overrides: dict[str, 
     }
 
 
-def render(results: dict[str, dict[str, Any]], mode: str, n_questions: int) -> str:
-    header = ["Configuration", "In-scope score", "Single-topic", "Multi-topic", "Compliance", "Workflow recall",
-              "Out-of-scope abstained", "False abstentions", "Mean s / question", "LLM calls / question", "Errors"]
+def render(results: dict[str, dict[str, Any]], model: str, n_questions: int) -> str:
+    """The ablation report (Markdown): one row per configuration."""
+    header = [
+        "Configuration",
+        "In-scope score",
+        "Single-topic",
+        "Multi-topic",
+        "Compliance",
+        "Workflow recall",
+        "Out-of-scope abstained",
+        "False abstentions",
+        "Mean s / question",
+        "LLM calls / question",
+        "Errors",
+    ]
     lines = [
         "# Ablation",
         "",
         f"- Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
-        f"- LLM mode: {mode}",
+        f"- LLM model: {model}",
         f"- Questions: {n_questions} (`eval/questions.yaml`), scored as in `eval/results.md`",
         "- Switches: `DECOMPOSE`, `MAX_REWRITES`, `EXTRA_SEARCH`, `RULE_EVIDENCE`, `VERIFY_ANSWER`"
         " (see `packages/core/src/govassist/core/config.py`);"
@@ -121,20 +140,28 @@ def render(results: dict[str, dict[str, Any]], mode: str, n_questions: int) -> s
     for key, r in results.items():
         cats = r["by_category"]
         cells = [
-            CONFIGS[key][0], f"{r['in_scope'][0]:.2f}", f"{cats['single-topic']:.2f}", f"{cats['multi-topic']:.2f}",
-            f"{cats[COMPLIANCE]:.2f}", f"{r['workflow_recall']:.2f}", _ratio(r["oos_abstained"]),
-            _ratio(r["false_abstentions"]), f"{r['mean_seconds']:.2f}", f"{r['llm_calls']:.1f}", str(r["errors"]),
+            CONFIGS[key][0],
+            f"{r['in_scope'][0]:.2f}",
+            f"{cats['single-topic']:.2f}",
+            f"{cats['multi-topic']:.2f}",
+            f"{cats[COMPLIANCE]:.2f}",
+            f"{r['workflow_recall']:.2f}",
+            _ratio(r["oos_abstained"]),
+            _ratio(r["false_abstentions"]),
+            f"{r['mean_seconds']:.2f}",
+            f"{r['llm_calls']:.1f}",
+            str(r["errors"]),
         ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Command-line options of ``python -m eval.ablation``."""
     parser = argparse.ArgumentParser(prog="python -m eval.ablation", description=__doc__.split("\n")[0])
     parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="evaluation set (YAML)")
     parser.add_argument("--out", type=Path, default=ABLATION_MD, help="Markdown results file")
-    parser.add_argument("--configs", default=",".join(CONFIGS),
-                        help=f"comma-separated subset of: {', '.join(CONFIGS)}")
+    parser.add_argument("--configs", default=",".join(CONFIGS), help=f"comma-separated subset of: {', '.join(CONFIGS)}")
     args = parser.parse_args(argv)
     args.configs = [c.strip() for c in args.configs.split(",") if c.strip()]
     unknown = [c for c in args.configs if c not in CONFIGS]
@@ -144,9 +171,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
+    """Run every ablation configuration and write the report; ``run_fn`` replaces the workflow in tests."""
     args = parse_args(argv)
     items = load_questions(args.questions)
-    mode = _llm_mode()
+    model = _llm_model()
     if run_fn is None:
         _warm_up()
         run_fn = _workflow_run
@@ -154,7 +182,7 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
     for key in args.configs:
         print(f"== {key}: {CONFIGS[key][0]}", flush=True)
         results[key] = run_config(items, run_fn, CONFIGS[key][1])
-    text = render(results, mode, len(items))
+    text = render(results, model, len(items))
     args.out.write_text(text, encoding="utf-8")
     print()
     print(text)

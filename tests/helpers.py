@@ -1,4 +1,5 @@
 """Constants shared by the test files of every package (import as ``tests.helpers``)."""
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent  # the repository root

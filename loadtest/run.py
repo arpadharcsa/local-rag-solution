@@ -14,6 +14,7 @@ statistics use the successful queries only. The per-stage averages come from eac
 Writes ``loadtest/report.md`` and ``loadtest/report.json``. The report's "Optimization
 suggestions" section is written by hand after the run; a re-run keeps it.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -78,13 +79,23 @@ def _positive_float(value: str) -> float:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Command-line options of ``python -m loadtest.run``, range-checked."""
     parser = argparse.ArgumentParser(prog="python -m loadtest.run", description=__doc__.split("\n")[0])
-    parser.add_argument("--queries", type=_int_in_range("queries", *QUERIES_RANGE), default=DEFAULT_QUERIES,
-                        help="number of queries to send (50-200, default 100)")
-    parser.add_argument("--concurrency", type=_int_in_range("concurrency", *CONCURRENCY_RANGE),
-                        default=DEFAULT_CONCURRENCY, help="worker threads (1-4, default 2)")
-    parser.add_argument("--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_S,
-                        help="per-query timeout in seconds (default 120)")
+    parser.add_argument(
+        "--queries",
+        type=_int_in_range("queries", *QUERIES_RANGE),
+        default=DEFAULT_QUERIES,
+        help="number of queries to send (50-200, default 100)",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=_int_in_range("concurrency", *CONCURRENCY_RANGE),
+        default=DEFAULT_CONCURRENCY,
+        help="worker threads (1-4, default 2)",
+    )
+    parser.add_argument(
+        "--timeout", type=_positive_float, default=DEFAULT_TIMEOUT_S, help="per-query timeout in seconds (default 120)"
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="sampling seed (default 42)")
     parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="query pool (evaluation set YAML)")
     parser.add_argument("--out", type=Path, default=REPORT_MD, help="Markdown report")
@@ -132,9 +143,15 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
             except TimeoutError as exc:
                 message = str(exc) or f"no result within the {timeout:g} s timeout"
                 failures.append({"index": i, "question": queries[i], "error_type": "TimeoutError", "message": message})
-            except Exception as exc:
-                failures.append({"index": i, "question": queries[i], "error_type": type(exc).__name__,
-                                 "message": str(exc).replace(str(Path.cwd()), ".")})  # no local paths in reports
+            except Exception as exc:  # noqa: BLE001 - every failure is counted under its type
+                failures.append(
+                    {
+                        "index": i,
+                        "question": queries[i],
+                        "error_type": type(exc).__name__,
+                        "message": str(exc).replace(str(Path.cwd()), "."),
+                    }
+                )  # no local paths in reports
             else:
                 latencies.append(latency)
                 timings.append(dict((state or {}).get("timings") or {}))
@@ -179,29 +196,29 @@ def _kept_suggestions(path: Path) -> str:
         text = path.read_text(encoding="utf-8")
         if SUGGESTIONS_START in text and SUGGESTIONS_END in text:
             start = text.index(SUGGESTIONS_START) + len(SUGGESTIONS_START)
-            kept = text[start:text.index(SUGGESTIONS_END)].strip()
+            kept = text[start : text.index(SUGGESTIONS_END)].strip()
             if kept:
                 return kept
     return SUGGESTIONS_PLACEHOLDER
 
 
 def render_report(result: dict[str, Any], suggestions: str) -> str:
+    """The load-test report (Markdown), with the hand-written suggestions kept."""
     lat = result["latency_s"]
     lines = [
         "# Load-test report",
         "",
         f"- Generated: {result['generated_at']}",
-        f"- LLM mode: {result['llm_mode']}",
+        f"- LLM model: {result['llm_model']}",
         f"- Queries: {result['queries']}, sampled with replacement from `eval/questions.yaml` (seed {result['seed']})",
         f"- Concurrency: {result['concurrency']} worker thread(s), in-process `workflow.run`",
         f"- Per-query timeout: {result['timeout_s']:g} s",
     ]
     if result.get("warmup_s") is not None:
-        lines.append(f"- Warm-up: the embedding model and the index were loaded before timing started "
-                     f"({result['warmup_s']:.2f} s, not part of any query's latency)")
-    if result["llm_mode"] == "dummy":
-        lines.append("- Note: produced with the dummy LLM. Its latency is not representative of a real "
-                     "local model, where the LLM calls dominate.")
+        lines.append(
+            f"- Warm-up: the embedding model and the index were loaded before timing started "
+            f"({result['warmup_s']:.2f} s, not part of any query's latency)"
+        )
     lines += [
         "",
         "## Latency",
@@ -227,16 +244,20 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
         lines += ["| Error type | Count |", "|---|---|"]
         lines += [f"| {t} | {n} |" for t, n in sorted(result["error_types"].items())]
         lines += [""]
-        lines += [f"- query #{f['index'] + 1} `{f['error_type']}`: {f['message']} (question: {f['question']})"
-                  for f in result["failures"]]
+        lines += [
+            f"- query #{f['index'] + 1} `{f['error_type']}`: {f['message']} (question: {f['question']})"
+            for f in result["failures"]
+        ]
     else:
         lines.append("None.")
     lines += ["", "## Time per stage", ""]
     averages = result["stage_averages_s"]
     if averages:
         lines += ["| Stage | Average per query | Share of mean latency |", "|---|---|---|"]
-        lines += [f"| {stats.STAGE_LABELS[s]} | {averages[s]:.3f} s | {result['stage_share_of_latency'][s]:.0%} |"
-                  for s in stats.STAGES]
+        lines += [
+            f"| {stats.STAGE_LABELS[s]} | {averages[s]:.3f} s | {result['stage_share_of_latency'][s]:.0%} |"
+            for s in stats.STAGES
+        ]
         lines += [
             "",
             "Decomposition and synthesis are node times and include the LLM calls made inside them; "
@@ -246,20 +267,30 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
     by_kind = result.get("llm_by_kind") or {}
     if by_kind:
         mean = result["latency_s"]["mean"] or 0.0
-        lines += ["## LLM calls by kind", "",
-                  "| Kind | Calls per query | Seconds per query | Seconds per call | Share of mean latency |",
-                  "|---|---|---|---|---|"]
-        lines += [f"| {kind} | {v['calls_per_query']:.1f} | {v['seconds_per_query']:.3f} s | "
-                  f"{v['seconds_per_call']:.3f} s | {(v['seconds_per_query'] / mean if mean else 0):.0%} |"
-                  for kind, v in by_kind.items()]
+        lines += [
+            "## LLM calls by kind",
+            "",
+            "| Kind | Calls per query | Seconds per query | Seconds per call | Share of mean latency |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {kind} | {v['calls_per_query']:.1f} | {v['seconds_per_query']:.3f} s | "
+            f"{v['seconds_per_call']:.3f} s | {(v['seconds_per_query'] / mean if mean else 0):.0%} |"
+            for kind, v in by_kind.items()
+        ]
         lines.append("")
     if result.get("subtasks_per_query") is not None:
-        lines += [f"Sub-tasks per query: {result['subtasks_per_query']:.2f}; "
-                  f"searches per query: {result['searches_per_query']:.2f}.", ""]
+        lines += [
+            f"Sub-tasks per query: {result['subtasks_per_query']:.2f}; "
+            f"searches per query: {result['searches_per_query']:.2f}.",
+            "",
+        ]
     neck = result["bottleneck"]
     if neck:
-        lines.append(f"Main bottleneck: **{stats.STAGE_LABELS[neck]}** ({averages[neck]:.3f} s per query, "
-                     f"{result['stage_share_of_latency'][neck]:.0%} of the mean latency).")
+        lines.append(
+            f"Main bottleneck: **{stats.STAGE_LABELS[neck]}** ({averages[neck]:.3f} s per query, "
+            f"{result['stage_share_of_latency'][neck]:.0%} of the mean latency)."
+        )
     else:
         lines.append("Main bottleneck: none identified (no successful query was timed).")
     lines += ["", "## Optimization suggestions", "", SUGGESTIONS_START, suggestions, SUGGESTIONS_END, ""]
@@ -267,16 +298,17 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
 
 
 def write_report(result: dict[str, Any], md_path: Path, json_path: Path) -> None:
+    """Write the Markdown report (keeping its suggestions) and the JSON data."""
     suggestions = _kept_suggestions(Path(md_path))
     Path(md_path).write_text(render_report(result, suggestions), encoding="utf-8")
     data = {k: v for k, v in result.items() if k != "latencies"}
     Path(json_path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _llm_mode() -> str:
+def _llm_model() -> str:
     from govassist.api.llm import get_llm
 
-    return get_llm().mode
+    return get_llm().model
 
 
 def _warm_up() -> float:
@@ -292,14 +324,18 @@ def _workflow_run(question: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
+    """Run the load test and write the report; ``run_fn`` replaces the workflow in tests."""
     args = parse_args(argv)
     # The Ollama client's own request timeout, so an abandoned call ends too.
     os.environ.setdefault("LLM_REQUEST_TIMEOUT", str(args.timeout))
     questions = [item["question"] for item in load_questions(args.questions)]
     queries = sample_queries(questions, args.queries, args.seed)
-    mode = _llm_mode()
-    print(f"Load test: {args.queries} queries, concurrency {args.concurrency}, "
-          f"timeout {args.timeout:g} s, LLM mode {mode}", flush=True)
+    model = _llm_model()
+    print(
+        f"Load test: {args.queries} queries, concurrency {args.concurrency}, "
+        f"timeout {args.timeout:g} s, LLM model {model}",
+        flush=True,
+    )
 
     warmup = None
     if run_fn is None:  # the real workflow: pay the one-off cold start before timing
@@ -309,7 +345,7 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
     result = run_load_test(queries, run_fn or _workflow_run, args.concurrency, args.timeout)
     result.update(
         warmup_s=warmup,
-        llm_mode=mode,
+        llm_model=model,
         seed=args.seed,
         generated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
     )
@@ -317,9 +353,11 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
 
     lat = result["latency_s"]
     neck = result["bottleneck"]
-    print(f"Total duration {result['total_duration_s']:.2f} s | successes {result['successes']} | "
-          f"errors {result['errors']} {result['error_types'] or ''} | "
-          f"throughput {result['throughput_qps']:.2f} q/s")
+    print(
+        f"Total duration {result['total_duration_s']:.2f} s | successes {result['successes']} | "
+        f"errors {result['errors']} {result['error_types'] or ''} | "
+        f"throughput {result['throughput_qps']:.2f} q/s"
+    )
     print(f"Latency p50 {_seconds(lat['p50'])} | p95 {_seconds(lat['p95'])} | max {_seconds(lat['max'])}")
     for stage, seconds in result["stage_averages_s"].items():
         print(f"  {stats.STAGE_LABELS[stage]:<14} {seconds:.3f} s/query")

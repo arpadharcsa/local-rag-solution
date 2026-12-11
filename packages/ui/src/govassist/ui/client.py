@@ -2,6 +2,7 @@
 
 ``GOVASSIST_API_URL`` is the backend's base URL, default ``http://localhost:8000``.
 """
+
 from __future__ import annotations
 
 import json
@@ -26,11 +27,13 @@ class ApiStreamError(RuntimeError):
     """The workflow failed on the backend; ``failed_node`` is the node that was running."""
 
     def __init__(self, message: str, failed_node: str) -> None:
+        """``message`` is the backend's ``<Type>: <text>``; ``failed_node`` the node that raised."""
         super().__init__(message)
         self.failed_node = failed_node
 
 
 def api_url() -> str:
+    """The backend's base URL (``GOVASSIST_API_URL``) without a trailing slash."""
     return (os.environ.get("GOVASSIST_API_URL") or DEFAULT_API_URL).rstrip("/")
 
 
@@ -40,11 +43,15 @@ def get_client() -> httpx.Client:
 
 
 def llm_status() -> dict[str, Any] | None:
-    """``{mode, model, provider}`` from ``GET /llm``, or ``None`` when the backend is unreachable."""
+    """``{available, model[, error]}`` from ``GET /llm``, or ``None`` when the backend is unreachable.
+
+    A 503 is an answer, not a failure: the backend is up and says why the LLM is unavailable.
+    """
     try:
         with get_client() as client:
             response = client.get("/llm")
-            response.raise_for_status()
+            if response.status_code != httpx.codes.SERVICE_UNAVAILABLE:
+                response.raise_for_status()
             return response.json()
     except httpx.HTTPError:
         return None

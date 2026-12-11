@@ -17,9 +17,9 @@
   `src/govassist/<name>/` and `tests/`. Root: `data/kb/`, `eval/`, `loadtest/`, `tests/` (cross-cutting
   tests + `helpers.py`), `conftest.py` (shared fixtures).
 - Dependencies: `uv add --package govassist-<member> <dep>` (dev tools: `uv add --dev`); commit `uv.lock`.
-- Test: `uv run pytest -q` (always `LLM_PROVIDER=dummy`, no network). Lint: `uv run ruff check .`;
-  types: `uv run mypy` (config in the root `pyproject.toml`, all run in CI). `ruff format` is not
-  enforced: it would rewrite most files.
+- Test: `uv run pytest -q` (`--cov` enforces the coverage floor; the root `conftest.py` injects the test-double `tests/dummy_llm.py`, no network). Lint: `uv run ruff check .`;
+  format: `uv run ruff format .`; types: `uv run mypy` (config in the root `pyproject.toml`, all run
+  in CI; `pre-commit install` runs them before each commit).
 - Run: `uv sync`, `uv run python -m govassist.ingest`, `uv run uvicorn govassist.api.server:app --port 8000`,
   then `uv run govassist-ui`. Docker: `docker compose up -d --build` (ingest job -> api -> ui).
 - Branching: tasks use the execution plan's source and target branches; commits carry a `Task: EPIC-NNN#<n>` trailer.
@@ -43,12 +43,12 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
 
 **SOLID** (applied pragmatically, not ceremonially)
 - *Single responsibility*: one reason to change per module, class and function. Keep retrieval (`rag/`),
-  compliance checking (`compliance/`), orchestration (`workflow.py`) and presentation (`ui/`) apart; the UI
+  compliance checking (`compliance/`), orchestration (`workflow/`) and presentation (`ui/`) apart; the UI
   holds no business logic.
 - *Open/closed*: extend by adding an implementation (e.g. a new `BaseLLM` provider behind `get_llm()`), not by
   growing `if provider == ...` chains across the codebase.
-- *Liskov substitution*: every implementation of an interface honours its contract; the `dummy` LLM must be a
-  drop-in for real providers, so tests stay meaningful.
+- *Liskov substitution*: every implementation of an interface honours its contract; the test-double LLM
+  (`tests/dummy_llm.py`) must be a drop-in for real providers, so tests stay meaningful.
 - *Interface segregation*: keep interfaces small; a caller depends only on the methods it uses
   (`typing.Protocol` for narrow seams).
 - *Dependency inversion*: core logic depends on abstractions and receives its collaborators (LLM, vector store,
