@@ -22,6 +22,12 @@ dev = [
     "types-PyYAML",
     "httpx==0.29.0",
     "pytest-cov==7.1.0",
+    "locust==2.48.0",
+    "ragas==0.4.4",
+    "mlflow==3.18.1",
+    "tabulate>=0.10.0",
+    "pandas==3.1.2",
+    "pandas-stubs>=3.1.2.261202",
 ]
 
 [tool.uv]
@@ -94,7 +100,7 @@ disallow_untyped_defs = true   # CLAUDE.md: type hints on every function
 [[tool.mypy.overrides]]
 # Third-party packages without type information: only these are exempt, so a mistyped
 # import elsewhere still fails.
-module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.*"]
+module = ["chromadb.*", "sentence_transformers.*", "pypdf.*", "langchain_ollama.*", "gevent.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
@@ -103,6 +109,18 @@ testpaths = ["tests"]
 # tests/integration/api may hold files of the same name. Results go to reports/tests/ (gitignored).
 addopts = ["--import-mode=importlib", "--junitxml=reports/tests/junit.xml"]
 pythonpath = ["."]
+
+[tool.locust]
+# The load test: uv run locust. Needs a running API; every setting has a command-line option.
+locustfile = "benchmarks/loadtest/locustfile.py"
+host = "http://localhost:8000"
+headless = true
+users = 2
+spawn-rate = 2
+stop-timeout = "300s"   # at the end, wait for the other users' last answers
+only-summary = true
+html = "reports/loadtest/report.html"
+csv = "reports/loadtest/report"
 
 [tool.coverage.run]
 # Folders, not package names: the Streamlit page runs under AppTest without being imported,

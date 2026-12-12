@@ -5,7 +5,7 @@ Every setting an operator or a test may override is a field of :class:`Settings`
 (a real environment variable wins). ``.env.example`` at the repository root lists them all.
 
 :func:`get_settings` reads them anew on every call (not once at import time), so
-``monkeypatch.setenv`` and the ablation's switches in ``benchmarks/eval/ablation.py`` take
+``monkeypatch.setenv`` and the ablation's switches in ``benchmarks/eval/run_eval.py`` take
 effect immediately. A value the application cannot use raises :class:`ConfigError` naming the
 variable, instead of being replaced by the default without a word.
 
@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     max_rewrites: int = Field(default=2, ge=0, le=5, description="Query rewrites inside the RAG subgraph (0-5).")
 
     # --- Ablation switches --------------------------------------------------
-    # All on by default; they exist so benchmarks/eval/ablation.py can measure what each
+    # All on by default; they exist so benchmarks/eval/run_eval.py can measure what each
     # agentic step contributes.
     decompose: bool = Field(default=True, description="Split the question into sub-tasks (off: one sub-task).")
     rule_evidence: bool = Field(

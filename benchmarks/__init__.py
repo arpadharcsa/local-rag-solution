@@ -1,4 +1,4 @@
-"""Benchmarks that need the local model: the evaluation set (``eval``) and the load test (``loadtest``).
+"""Benchmarks that need the local model: the evaluation set (``eval``) and the Locust load test (``loadtest``).
 
 Their committed results live under ``reports/``, apart from the code.
 """

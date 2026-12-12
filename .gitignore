@@ -9,3 +9,9 @@ venv/
 .DS_Store
 # test results (JUnit, coverage); committed benchmark results stay in reports/eval, reports/loadtest
 reports/tests/
+# Locust always writes these next to report.html and report_stats.csv
+reports/loadtest/report_stats_history.csv
+reports/loadtest/report_failures.csv
+reports/loadtest/report_exceptions.csv
+# MLflow store of the evaluation runs (benchmarks/eval)
+.mlflow/

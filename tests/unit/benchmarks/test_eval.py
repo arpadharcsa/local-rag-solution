@@ -1,56 +1,53 @@
-"""The evaluation set, its scoring and the evaluation script.
+"""The evaluation set, the scorers, the ablation switches and the Markdown reports (no workflow, no MLflow run)."""
 
-``workflow.run`` is replaced by fakes (QA strategy: no real workflow needed for the
-script's own logic); the question file is the committed ``benchmarks/eval/questions.yaml``.
-"""
+import os
 
-import csv
-
+import pandas as pd
 import pytest
 import yaml
+from pydantic import ValidationError
 
-from benchmarks.eval import run_eval, scoring
+from benchmarks.eval import questions, run_eval, scorers
 from tests.support.helpers import KB_DIR
 
-QUESTIONS = run_eval.QUESTIONS_PATH
-KB_FILES = {p.name for p in KB_DIR.rglob("*.md")}
+IN_SCOPE = {
+    "id": "Q01",
+    "question": "Where may customer data live?",
+    "category": "single-topic",
+    "reference": "Only in the EU.",
+    "expected_sources": ["a.md", "b.md"],
+}
+OUT_OF_SCOPE = {"id": "Q02", "question": "Who won?", "category": "out-of-scope", "expected_sources": []}
+COMPLIANCE = {**IN_SCOPE, "category": "compliance", "expected_verdict": "fail", "expected_failed_rules": ["DR-01"]}
+ABSTENTION = "No relevant sources were found, so this question could not be answered."
 
 
-def _state(answer, files):
+def _outputs(answer="Only in the EU.", sources=("a.md",), compliance_result=None, error=""):
     return {
         "answer": answer,
-        "sources": [{"source": f, "section": "S", "doc_type": "policy", "label": f"{f} – S"} for f in files],
+        "sources": list(sources),
+        "compliance_result": compliance_result,
+        "llm_calls": 3,
+        "seconds": 1.5,
+        "error": error,
     }
 
 
-def _item(i, keywords=("residency",), sources=("data-residency-policy.md",)):
-    return {
-        "id": f"Q{i:02d}",
-        "question": f"question {i}",
-        "category": "single-topic",
-        "expected_keywords": list(keywords),
-        "expected_sources": list(sources),
-    }
+FAILED = _outputs(answer="", sources=(), error="RuntimeError: LLM unreachable")
 
 
-# --------------------------------------------------------------- well-formed set
-def test_question_file_is_well_formed():
-    items = yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))
-    assert isinstance(items, list) and 10 <= len(items) <= 20
-    assert {i["category"] for i in items} == {"single-topic", "multi-topic", "compliance", "out-of-scope"}
-    ids = [i["id"] for i in items]
-    assert len(ids) == len(set(ids))
-    for item in items:
-        assert item["question"].strip()
-        assert item["category"].strip()
-        if item["category"] == "out-of-scope":
-            assert not item.get("expected_sources"), item["id"]
-            continue
-        assert item["expected_keywords"] and all(k.strip() for k in item["expected_keywords"])
-        assert item["expected_sources"], item["id"]
-        for source in item["expected_sources"]:
-            assert source in KB_FILES, f"{item['id']}: {source} is not a file under data/kb"
-    assert run_eval.load_questions(QUESTIONS) == items
+# --------------------------------------------------------------------------- evaluation set
+def test_the_evaluation_set_covers_every_category_with_unique_ids():
+    items = questions.load_questions()
+    assert 10 <= len(items) <= 20
+    assert {i.category for i in items} == {"single-topic", "multi-topic", "compliance", "out-of-scope"}
+    assert len({i.id for i in items}) == len(items)
+
+
+def test_every_expected_source_is_a_knowledge_base_file():
+    kb_files = {p.name for p in KB_DIR.rglob("*.md")}
+    for item in questions.load_questions():
+        assert set(item.expected_sources) <= kb_files, item.id
 
 
 def test_expected_verdicts_are_what_the_compliance_tool_returns():
@@ -58,293 +55,166 @@ def test_expected_verdicts_are_what_the_compliance_tool_returns():
     from govassist.api.compliance.tool import check_parameters
     from tests.support.dummy_llm import DummyLLM
 
-    compliance = [i for i in yaml.safe_load(QUESTIONS.read_text(encoding="utf-8")) if i["category"] == "compliance"]
-    assert len(compliance) >= 3 and {i["expected_verdict"] for i in compliance} == {"pass", "fail"}
+    compliance = [i for i in questions.load_questions() if i.category == "compliance"]
+    assert len(compliance) >= 3 and {i.expected_verdict for i in compliance} == {"pass", "fail"}
     for item in compliance:
-        params = DummyLLM()._extract_params(item["question"])
-        status, failed = scoring.actual_verdict(check_parameters(**params))
-        assert status == item["expected_verdict"], item["id"]
-        assert set(failed) == set(item["expected_failed_rules"]), item["id"]
+        status, failed = scorers.actual_verdict(check_parameters(**DummyLLM()._extract_params(item.question)))
+        assert status == item.expected_verdict, item.id
+        assert set(failed) == set(item.expected_failed_rules), item.id
 
 
-def test_load_questions_rejects_an_item_without_sources(tmp_path):
-    bad = tmp_path / "q.yaml"
-    bad.write_text(
-        yaml.safe_dump(
-            [
-                {
-                    "id": "Q1",
-                    "question": "q",
-                    "category": "single-topic",
-                    "expected_keywords": ["a"],
-                    "expected_sources": [],
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="Q1"):
-        run_eval.load_questions(bad)
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ({**IN_SCOPE, "reference": " "}, "Q01: needs a reference"),
+        ({**IN_SCOPE, "expected_sources": []}, "Q01: needs a reference and at least one expected source"),
+        ({**OUT_OF_SCOPE, "expected_sources": ["a.md"]}, "Q02: an out-of-scope question"),
+        ({**COMPLIANCE, "expected_verdict": None}, "Q01: expected_verdict"),
+        ({**IN_SCOPE, "expected_verdict": "pass"}, "Q01: expected_verdict"),
+        ({**COMPLIANCE, "expected_verdict": "maybe"}, "expected_verdict"),
+        ({**IN_SCOPE, "expected_keywords": ["eu"]}, "expected_keywords"),
+    ],
+)
+def test_a_malformed_item_is_rejected(tmp_path, item, message):
+    path = tmp_path / "questions.yaml"
+    path.write_text(yaml.safe_dump([item]), encoding="utf-8")
+    with pytest.raises(ValidationError, match=message):
+        questions.load_questions(path)
 
 
-# ---------------------------------------------------------------------- scoring
-def test_scoring_two_of_four_keywords_and_one_of_two_sources_is_half():
-    result = scoring.score_answer(
-        answer="Customer PII stays in the EU REGION.",
-        cited_sources=["data-residency-policy.md", "adr-012-eu-hosting-default.md"],
-        expected_keywords=["eu region", "customer pii", "encryption", "retention"],
-        expected_sources=["data-residency-policy.md", "ai-governance-policy.md"],
-    )
-    assert result["keyword_score"] == pytest.approx(0.5)
-    assert result["source_score"] == pytest.approx(0.5)
-    assert result["score"] == pytest.approx(0.5 * 0.5 + 0.5 * 0.5)
+# ---------------------------------------------------------------------------------- scorers
+def test_context_recall_is_the_share_of_expected_files_found():
+    outputs = _outputs(sources=["a.md", "x.md", "y.md"])
+    assert scorers.context_recall(outputs=outputs, expectations=IN_SCOPE) == 0.5
 
 
-def test_keyword_matching_is_case_insensitive():
-    assert scoring.keyword_fraction("THE Data-Residency POLICY", ["data-residency policy"]) == 1.0
-    assert scoring.keyword_fraction("nothing here", ["policy"]) == 0.0
+def test_context_precision_is_the_share_of_found_files_expected():
+    outputs = _outputs(sources=["a.md", "x.md", "y.md"])
+    assert scorers.context_precision(outputs=outputs, expectations=IN_SCOPE) == pytest.approx(1 / 3)
 
 
-def test_full_and_zero_scores():
-    full = scoring.score_answer("eu only", ["a.md"], ["EU"], ["a.md"])
-    assert full["score"] == 1.0
-    empty = scoring.score_answer("", [], ["EU"], ["a.md"])
-    assert empty["score"] == 0.0
+QUALITY_SCORERS = [scorers.context_recall, scorers.context_precision, scorers.semantic_similarity]
 
 
-def test_cited_files_reads_workflow_sources():
-    sources = _state("x", ["a.md", "b.md", "a.md"])["sources"]
-    assert scoring.cited_files(sources) == ["a.md", "b.md"]
+@pytest.mark.parametrize("scorer", QUALITY_SCORERS, ids=lambda s: s.name)
+def test_answer_quality_does_not_apply_to_out_of_scope_questions(scorer):
+    assert scorer(outputs=_outputs(), expectations=OUT_OF_SCOPE) is None
 
 
-# ------------------------------------------------------------ scored results
-def test_evaluate_runs_every_question_through_the_workflow():
-    calls = []
-
-    def fake_run(question):
-        calls.append(question)
-        return _state("The residency rule applies.", ["data-residency-policy.md"])
-
-    items = [_item(i) for i in range(1, 4)]
-    rows = run_eval.evaluate(items, fake_run)
-    assert calls == ["question 1", "question 2", "question 3"]
-    assert [r["id"] for r in rows] == ["Q01", "Q02", "Q03"]
-    assert all(r["score"] == 1.0 and r["error"] == "" for r in rows)
-    assert run_eval.overall(rows) == 1.0
+@pytest.mark.parametrize(
+    "scorer", [*QUALITY_SCORERS, scorers.verdict_correct, scorers.abstention_correct], ids=lambda s: s.name
+)
+def test_a_failed_run_scores_zero(scorer):
+    assert scorer(outputs=FAILED, expectations=COMPLIANCE) == 0
 
 
-def test_main_prints_and_saves_the_table(tmp_path, capsys):
-    questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump([_item(1), _item(2, keywords=("residency", "absent"))]), encoding="utf-8")
-    md, csv_path = tmp_path / "results.md", tmp_path / "results.csv"
-
-    code = run_eval.main(
-        ["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)],
-        run_fn=lambda q: _state("residency", ["data-residency-policy.md"]),
-    )
-
-    assert code == 0
-    printed = capsys.readouterr().out
-    assert "Q01" in printed and "Q02" in printed and "Overall" in printed
-    text = md.read_text(encoding="utf-8")
-    assert "| Q01 |" in text and "| Q02 |" in text
-    assert "Overall score: 0.88" in text  # (1.0 + 0.75) / 2 = 0.875
-    assert "LLM model: dummy" in text
-    with csv_path.open(encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
-    assert [r["id"] for r in rows] == ["Q01", "Q02"]
-    assert float(rows[1]["score"]) == pytest.approx(0.75)
-    assert {"category", "keyword_score", "source_score", "score", "error"} <= set(rows[0])
+def test_an_answer_without_sources_has_zero_precision():
+    assert scorers.context_precision(outputs=_outputs(sources=()), expectations=IN_SCOPE) == 0.0
 
 
-# ------------------------------------------------- a failing question scores 0
-def test_failing_and_empty_questions_score_zero_and_the_run_continues(tmp_path):
-    items = [_item(i) for i in range(1, 6)]
-    questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump(items), encoding="utf-8")
-    calls = []
-
-    def fake_run(question):
-        calls.append(question)
-        if question == "question 2":
-            raise RuntimeError("LLM unreachable")
-        if question == "question 3":
-            return _state("   ", ["data-residency-policy.md"])
-        return _state("residency", ["data-residency-policy.md"])
-
-    md, csv_path = tmp_path / "r.md", tmp_path / "r.csv"
-    code = run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)], run_fn=fake_run)
-
-    assert code == 0
-    assert len(calls) == 5
-    with csv_path.open(encoding="utf-8") as fh:
-        rows = {r["id"]: r for r in csv.DictReader(fh)}
-    assert float(rows["Q02"]["score"]) == 0.0
-    assert "RuntimeError" in rows["Q02"]["error"] and "LLM unreachable" in rows["Q02"]["error"]
-    assert float(rows["Q03"]["score"]) == 0.0
-    assert "empty answer" in rows["Q03"]["error"]
-    for qid in ("Q01", "Q04", "Q05"):
-        assert float(rows[qid]["score"]) == 1.0 and rows[qid]["error"] == ""
-    assert "Overall score: 0.60" in md.read_text(encoding="utf-8")
+def _verdict(status, failed):
+    rules = [{"rule_id": rule, "passed": False} for rule in failed]
+    return {"status": status, "results": [*rules, {"rule_id": "OK-1", "passed": True}]}
 
 
-# ---------------------------------------------------------- committed results file
-def test_committed_results_cover_every_question():
-    items = yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))
-    text = run_eval.RESULTS_MD.read_text(encoding="utf-8")
-    assert "Overall score:" in text
-    assert "LLM model:" in text
-    for item in items:
-        assert f"| {item['id']} |" in text
+@pytest.mark.parametrize(
+    ("result", "correct"),
+    [
+        (_verdict("fail", ["DR-01"]), True),
+        (_verdict("fail", ["DR-01", "AI-04"]), False),  # a rule too many
+        (_verdict("pass", []), False),
+        (None, False),  # the check was skipped
+    ],
+)
+def test_the_verdict_needs_the_status_and_exactly_the_failed_rules(result, correct):
+    assert scorers.verdict_correct(outputs=_outputs(compliance_result=result), expectations=COMPLIANCE) is correct
 
 
-# ------------------------------------------- compliance verdict, abstention, retrieval
-def _compliance(status, failed=()):
-    rules = [{"rule_id": r, "passed": False, "explanation": "", "source": "x.md"} for r in failed]
-    rules.append({"rule_id": "OK-1", "passed": True, "explanation": "", "source": "x.md"})
-    return {"status": status, "results": rules}
+def test_the_verdict_applies_only_to_compliance_questions():
+    assert scorers.verdict_correct(outputs=_outputs(), expectations=IN_SCOPE) is None
 
 
-def test_actual_verdict_reads_status_failed_rules_and_skipped():
-    assert scoring.actual_verdict(_compliance("fail", ["DR-01", "AI-04"])) == ("fail", ["DR-01", "AI-04"])
-    assert scoring.actual_verdict({}) == ("skipped", [])
-    assert scoring.actual_verdict(None) == ("skipped", [])
+@pytest.mark.parametrize(
+    ("answer", "sources", "expectations", "correct"),
+    [
+        (ABSTENTION, [], OUT_OF_SCOPE, True),
+        ("It is 12 weeks.", [], OUT_OF_SCOPE, False),  # answered from nothing
+        ("It is 12 weeks.", ["a.md"], OUT_OF_SCOPE, False),
+        (ABSTENTION, [], IN_SCOPE, False),  # a false abstention
+        ("In the EU. Could not answer: part two", ["a.md"], IN_SCOPE, True),  # a partial answer
+    ],
+)
+def test_abstention_is_correct_only_out_of_scope(answer, sources, expectations, correct):
+    outputs = _outputs(answer=answer, sources=sources)
+    assert scorers.abstention_correct(outputs=outputs, expectations=expectations) is correct
 
 
-def test_verdict_is_correct_only_when_status_and_failed_rules_match():
-    result = _compliance("fail", ["DR-01", "AI-04"])
-    assert scoring.verdict_correct(result, "fail", ["AI-04", "DR-01"])  # order ignored
-    assert not scoring.verdict_correct(result, "fail", ["DR-01"])  # a rule too many
-    assert not scoring.verdict_correct(result, "pass", [])
-    assert scoring.verdict_correct(result, "fail")  # rules not given: status only
-    assert not scoring.verdict_correct({}, "fail", ["DR-01"])  # check skipped
+def test_run_statistics():
+    assert scorers.completed(outputs=_outputs()) is True and scorers.completed(outputs=FAILED) is False
+    assert scorers.llm_calls(outputs=_outputs()) == 3 and scorers.llm_calls(outputs=FAILED) is None
+    assert scorers.seconds(outputs=_outputs()) == 1.5
 
 
-def test_abstention_needs_no_citations_and_an_explicit_statement():
-    assert scoring.abstained("No relevant sources were found, so this question could not be answered.", [])
-    assert scoring.abstained("Could not answer: the sub-task (no relevant sources found)", [])
-    assert not scoring.abstained("Could not answer: part two", ["a.md"])  # partial answer, cites a file
-    assert not scoring.abstained("The leave policy is 12 weeks.", [])  # answered from nothing: no abstention
-    assert scoring.out_of_scope_score("could not be answered", []) == 1.0
-    assert scoring.out_of_scope_score("It is 12 weeks.", []) == 0.0
-
-
-def test_retrieval_metrics_hit_recall_reciprocal_rank_and_precision():
-    ranked = ["x.md", "a.md", "a.md", "y.md"]
-    m = scoring.retrieval_metrics(ranked, ["a.md", "b.md"])
-    assert m == {"hit": 1.0, "recall": 0.5, "rr": 0.5, "precision": 0.5}
-    assert scoring.retrieval_metrics([], ["a.md"]) == {"hit": 0.0, "recall": 0.0, "rr": 0.0, "precision": 0.0}
-
-
-def _compliance_item(i, verdict, failed):
-    return {**_item(i), "category": "compliance", "expected_verdict": verdict, "expected_failed_rules": failed}
-
-
-def _oos_item(i):
-    return {
-        "id": f"Q{i:02d}",
-        "question": f"oos {i}",
-        "category": "out-of-scope",
-        "expected_keywords": [],
-        "expected_sources": [],
+# --------------------------------------------------------------------------- running a question
+def test_answer_question_reads_the_workflow_state():
+    state = {
+        "answer": " In the EU. ",
+        "sources": [{"source": "a.md"}, {"source": "b.md"}, {"source": "a.md"}],
+        "call_counts": {"llm.answer": 1, "llm.grade_batch": 2, "retrieval": 5},
     }
+    outputs = run_eval.answer_question(lambda question: state, "q")
+    assert outputs["answer"] == "In the EU." and outputs["sources"] == ["a.md", "b.md"]
+    assert outputs["llm_calls"] == 3  # only llm.* stages count
+    assert outputs["error"] == ""
 
 
-def test_evaluate_reports_verdict_accuracy_and_abstention():
-    def fake_run(question):
-        if question.startswith("oos"):
-            answer = "No relevant sources were found, so this question could not be answered."
-            return {**_state(answer, []), "compliance_result": {}}
-        state = _state("The residency rule applies. DR-01", ["data-residency-policy.md"])
-        return {**state, "compliance_result": _compliance("fail", ["DR-01"])}
+def test_answer_question_records_an_error():
+    def crash(question):
+        raise RuntimeError("LLM unreachable")
 
-    items = [_compliance_item(1, "fail", ["DR-01"]), _compliance_item(2, "pass", []), _oos_item(3), _item(4)]
-    rows = run_eval.evaluate(items, fake_run)
-    by_id = {r["id"]: r for r in rows}
-    assert by_id["Q01"]["verdict"] == "fail" and by_id["Q01"]["verdict_ok"] == "yes"
-    assert by_id["Q02"]["verdict_ok"] == "no"
-    assert by_id["Q03"]["score"] == 1.0 and by_id["Q03"]["abstained"] == "yes"
-    assert by_id["Q03"]["keyword_score"] is None  # not applicable, shown as "–"
-    assert by_id["Q04"]["abstained"] == "no" and by_id["Q04"]["verdict"] == ""
-    m = run_eval.summary_metrics(rows)
-    assert m["verdict"] == (1, 2)
-    assert m["oos_abstained"] == (1, 1)
-    assert m["false_abstentions"] == (0, 3)
-    text = run_eval.render_results(rows, "dummy")
-    assert "| Source score: expected files cited | 1.00 |" in text
-    assert "a correct answer in other words scores 0) | 1.00 |" in text
-    assert "| Compliance verdict correct (status and failed rules) | 1/2 |" in text
-    assert "| Out-of-scope questions abstained | 1/1 |" in text
-    assert "| Q03 | out-of-scope | – | – | 1.00 |" in text
+    outputs = run_eval.answer_question(crash, "q")
+    assert outputs["answer"] == "" and outputs["error"] == "RuntimeError: LLM unreachable"
 
 
-def test_out_of_scope_answer_that_cites_sources_scores_zero():
-    rows = run_eval.evaluate([_oos_item(1)], lambda q: _state("Leave is 12 weeks.", ["security-baseline-policy.md"]))
-    assert rows[0]["score"] == 0.0 and rows[0]["abstained"] == "no"
+def test_switches_are_set_inside_the_block_and_restored_after(monkeypatch):
+    monkeypatch.setenv("GOVASSIST_DECOMPOSE", "on")
+    monkeypatch.delenv("GOVASSIST_RULE_EVIDENCE", raising=False)
+    with run_eval.switches({"GOVASSIST_RULE_EVIDENCE": "off"}):
+        assert "GOVASSIST_DECOMPOSE" not in os.environ  # unset = on: a configuration starts from all-on
+        assert os.environ["GOVASSIST_RULE_EVIDENCE"] == "off"
+    assert os.environ["GOVASSIST_DECOMPOSE"] == "on" and "GOVASSIST_RULE_EVIDENCE" not in os.environ
 
 
-def test_load_questions_validates_compliance_and_out_of_scope_items(tmp_path):
-    path = tmp_path / "q.yaml"
-    path.write_text(yaml.safe_dump([{**_compliance_item(1, "maybe", [])}]), encoding="utf-8")
-    with pytest.raises(ValueError, match="expected_verdict"):
-        run_eval.load_questions(path)
-    path.write_text(yaml.safe_dump([{**_oos_item(1), "expected_sources": ["a.md"]}]), encoding="utf-8")
-    with pytest.raises(ValueError, match="out-of-scope"):
-        run_eval.load_questions(path)
+# ---------------------------------------------------------------------------------- reports
+def _rows():
+    rows = pd.DataFrame([{"id": "Q01", "category": "single-topic"}, {"id": "Q02", "category": "out-of-scope"}])
+    rows[run_eval.METRICS] = 1.0
+    rows.loc[1, ["context_recall", "semantic_similarity"]] = None
+    return rows.assign(error="")
 
 
-def _doc(source):
-    return {"text": "t", "metadata": {"source": source, "section": "S"}, "distance": 0.1}
+def test_results_report_has_the_means_and_every_question():
+    text = run_eval.render_results(_rows(), "dummy")
+    assert "- LLM model: dummy" in text and "- Questions: 2" in text
+    lines = [line.replace(" ", "") for line in text.splitlines()]
+    assert any(line.startswith("|all|1.00|") for line in lines)  # a metric that does not apply is left out
+    assert any(line.startswith("|Q02|out-of-scope|–|") for line in lines)
 
 
-def test_retrieval_evaluation_compares_search_rag_subgraph_and_workflow(tmp_path):
-    items = [_item(1, sources=("a.md", "b.md")), _oos_item(2)]
-    questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump(items), encoding="utf-8")
-    md, csv_path = tmp_path / "r.md", tmp_path / "r.csv"
-    searched = []
-
-    def search_fn(q):
-        searched.append(q)
-        return [_doc("x.md"), _doc("a.md"), _doc("a.md"), _doc("y.md")]
-
-    run_eval.main(
-        ["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)],
-        run_fn=lambda q: _state("residency", ["a.md", "b.md"]),
-        search_fn=search_fn,
-        rag_fn=lambda q: {"documents": [_doc("a.md")], "rewrites_used": 1},
-    )
-
-    assert searched == ["question 1"]  # out-of-scope questions are not retrieval-evaluated
-    text = md.read_text(encoding="utf-8")
-    assert "## Retrieval only (one node: the RAG subgraph)" in text
-    # hit 1, recall 0.5, MRR 0.5 | rag recall 0.5, precision 1, empty 0, 1 rewrite | workflow recall 1
-    assert "| single-topic | 1 | 1.00 | 0.50 | 0.50 | 0.50 | 1.00 | 0.00 | 1.00 | 1.00 |" in text
+def test_reports_name_every_failed_run_and_its_error():
+    rows = _rows()
+    assert "- Failed runs: none" in run_eval.render_results(rows, "dummy")
+    rows.loc[0, "error"] = "ConnectError: refused"
+    assert "- Failed runs: Q01 ConnectError: refused" in run_eval.render_results(rows, "dummy")
 
 
-def test_retrieval_part_is_skipped_without_injected_retrievers_or_with_the_flag(tmp_path):
-    questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump([_item(1)]), encoding="utf-8")
-    md, csv_path = tmp_path / "r.md", tmp_path / "r.csv"
-    argv = ["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)]
-    run = lambda q: _state("residency", ["data-residency-policy.md"])
-    run_eval.main(argv, run_fn=run)
-    assert "Retrieval only" not in md.read_text(encoding="utf-8")
-    run_eval.main(
-        argv + ["--no-retrieval"],
-        run_fn=run,
-        search_fn=lambda q: pytest.fail("searched"),
-        rag_fn=lambda q: pytest.fail("rag"),
-    )
-    assert "Retrieval only" not in md.read_text(encoding="utf-8")
+def test_ablation_report_compares_the_configurations_by_category():
+    rows = pd.concat([_rows().assign(configuration=name) for name in run_eval.CONFIGS])
+    text = run_eval.render_ablation(rows, "dummy")
+    assert "## Context recall by category" in text and "## Semantic similarity by category" in text
+    assert all(text.count(f"| {name} ") == 3 for name in run_eval.CONFIGS)
 
 
-def test_load_questions_rejects_a_keyword_yaml_parsed_as_a_mapping(tmp_path):
-    path = tmp_path / "q.yaml"
-    path.write_text(
-        "- {id: Q1, question: q, category: single-topic,\n"
-        "   expected_keywords: [check: pass], expected_sources: [a.md]}\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="quote"):
-        run_eval.load_questions(path)
+def test_committed_results_cover_every_question():
+    text = run_eval.RESULTS_MD.read_text(encoding="utf-8")
+    assert all(f"| {item.id} " in text for item in questions.load_questions())

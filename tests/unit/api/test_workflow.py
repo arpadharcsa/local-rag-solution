@@ -524,7 +524,7 @@ def test_a_parameter_the_tool_rejects_is_a_failure_of_the_compliance_node(monkey
     assert failure.value.node == "run_compliance_check"
 
 
-# ---- ablation switches (benchmarks/eval/ablation.py) -----------------------------------
+# ---- ablation switches (benchmarks/eval/run_eval.py) ------------------------------------
 def test_decompose_off_keeps_the_question_whole_without_an_llm_call(monkeypatch, wf, fake_rag):
     monkeypatch.setenv("GOVASSIST_DECOMPOSE", "off")
     state = wf.run(DEMO_QUESTION)
@@ -728,7 +728,7 @@ def test_an_invalid_scenario_from_the_llm_skips_compliance(monkeypatch, wf, fake
 def test_every_evaluation_compliance_question_states_its_parameters(wf):
     import yaml
 
-    from benchmarks.eval.run_eval import QUESTIONS_PATH
+    from benchmarks.eval.questions import QUESTIONS_PATH
 
     items = yaml.safe_load(QUESTIONS_PATH.read_text(encoding="utf-8"))
     compliance = [q["question"] for q in items if q.get("expected_verdict") in ("pass", "fail")]

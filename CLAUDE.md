@@ -7,7 +7,8 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
 ## Conventions
 
 - Stack: Python 3.13 (uv workspace), LangGraph/LangChain, Chroma, sentence-transformers, FastAPI,
-  Streamlit, PyYAML, pytest.
+  Streamlit, PyYAML, pytest, Locust,
+  Ragas + MLflow (evaluation).
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
   `core/` (`govassist.core`: `config`, `timing`, `store`), `ingest/` (`govassist.ingest`: pipeline),
   `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm/`, `state`, `workflow/`, `rag/`,
@@ -27,8 +28,9 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
   format: `uv run ruff format .`; types: `uv run mypy` (config in the root `pyproject.toml`, all run
   in CI; `pre-commit install` runs them before each commit).
 - Run: `uv sync`, `uv run python -m govassist.ingest`, `uv run uvicorn govassist.api.server:app --port 8000`,
-  then `uv run govassist-ui`. Benchmarks: `uv run python -m benchmarks.eval.run_eval`,
-  `uv run python -m benchmarks.loadtest.run`. Docker: `docker compose up -d --build` (ingest job -> api -> ui).
+  then `uv run govassist-ui`. Benchmarks: `uv run python -m benchmarks.eval.run_eval` (`--ablation`; runs in `.mlflow/`),
+  `uv run locust` (needs the API running; settings in `[tool.locust]`).
+  Docker: `docker compose up -d --build` (ingest job -> api -> ui).
 
 ## Engineering approach
 

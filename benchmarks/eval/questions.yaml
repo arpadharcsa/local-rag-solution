@@ -3,83 +3,114 @@
 # Categories: single-topic (one document answers it), multi-topic (two or more documents),
 # compliance (a planned solution the compliance-check tool evaluates), out-of-scope (the
 # knowledge base does not cover it: the assistant must say it could not answer).
-# expected_keywords: phrases a correct answer contains (matched case-insensitively).
+# reference:         a correct answer, written from the expected sources; answers are compared with it by meaning.
 # expected_sources:  KB file names (under data/kb/) a correct answer cites.
 # expected_verdict:  compliance only. pass | fail, the compliance tool's status.
 # expected_failed_rules: compliance only. The rule ids that fail (order ignored).
-# Out-of-scope items have no keywords or sources.
-# Also the query pool of the load test (loadtest/run.py).
+# Out-of-scope items have no reference or sources. Format and validation: questions.py.
+# Also the query pool of the load test (loadtest/locustfile.py).
 
 - id: Q01
   question: Which region may we host customer data in?
   category: single-topic
-  expected_keywords: [eu-west, eu-central, customer pii]
+  reference: >-
+    Customer data (customer PII) may be hosted only in the EU regions eu-west and eu-central. It must
+    never be stored or processed in us-east, ap-south or any other non-EU region.
   expected_sources: [data-residency-policy.md]
 
 - id: Q02
   question: How often do database credentials and API keys rotate?
   category: single-topic
-  expected_keywords: [30 days, 90 days, secrets manager]
+  reference: >-
+    Database credentials rotate every 30 days and API keys every 90 days. All secrets live in the central
+    secrets manager, which rotates them automatically.
   expected_sources: [adr-009-secrets-management.md]
 
 - id: Q03
   question: How long do we keep LLM prompt and completion logs?
   category: single-topic
-  expected_keywords: [30 days, prompt]
+  reference: >-
+    LLM prompt and completion logs that may contain personal data are kept for 30 days.
   expected_sources: [data-retention-policy.md]
 
 - id: Q04
   question: What do we do when the primary database is unreachable?
   category: single-topic
-  expected_keywords: [replica, promote, connection]
+  reference: >-
+    Confirm the failure from two monitoring sources, promote the replica in the same region with the
+    platform CLI, update the connection alias and restart the connection pools, then verify writes with
+    the health-check endpoint.
   expected_sources: [rb-database-failover.md]
 
 - id: Q05
   question: How are public REST APIs versioned?
   category: single-topic
-  expected_keywords: [url path, major version, twelve months]
+  reference: >-
+    Public REST APIs carry a major version in the URL path, for example /v2/orders. Breaking changes need
+    a new major version, and old versions are supported for twelve months after the successor is released.
   expected_sources: [adr-003-api-versioning.md]
 
 - id: Q06
   question: What is the default hosting region for new workloads?
   category: single-topic
-  expected_keywords: [eu-west, eu-central]
+  reference: >-
+    The default hosting region for all new workloads is eu-west, with eu-central as the secondary region.
   expected_sources: [adr-012-eu-hosting-default.md]
 
 - id: Q07
   question: Which ADRs and policies govern how LLM prompts and completions are logged?
   category: multi-topic
-  expected_keywords: [llm gateway, 30 days, eu region]
+  reference: >-
+    ADR-015 sends every LLM call through the LLM gateway, which logs prompts and completions for 30 days
+    in an EU region. Rule AI-04 of the AI Governance Policy requires this logging and keeps logs that may
+    contain personal data in EU regions.
   expected_sources: [adr-015-llm-gateway-and-logging.md, ai-governance-policy.md]
 
 - id: Q08
   question: Which policies set the deadlines for a customer data exposure, and which runbook steps do we follow?
   category: multi-topic
-  expected_keywords: [sev1, one hour, 72 hours]
+  reference: >-
+    The Incident Response Policy sets the deadlines: a customer data exposure is always SEV1, the Data
+    Protection Officer is informed within one hour and the regulator within 72 hours. Follow the customer
+    data exposure runbook: declare a SEV1, stop the data flow, preserve evidence, assess what was
+    affected, notify, then recover and review.
   expected_sources: [incident-response-policy.md, rb-data-exposure-incident.md]
 
 - id: Q09
   question: Which runbook handles a leaked secret, and which ADR defines how secrets are managed?
   category: multi-topic
-  expected_keywords: [compromised, secrets manager, revoke]
+  reference: >-
+    The emergency secret rotation runbook handles a leaked secret: treat it as compromised, create a new
+    version in the secrets manager, deploy the consumers and revoke the old version. ADR-009 defines how
+    secrets are managed, in a central secrets manager with automatic rotation.
   expected_sources: [rb-secret-rotation.md, adr-009-secrets-management.md]
 
 - id: Q10
   question: Which policies apply to external AI model providers, in the vendor rules and in AI governance?
   category: multi-topic
-  expected_keywords: [third-party processor, customer data, ai inventory]
+  reference: >-
+    The Third-Party Vendor Policy treats external AI model providers as third-party processors and
+    requires an entry in the AI inventory and an approved fallback. Rule AI-03 of the AI Governance Policy
+    forbids sending customer data to a third-party model API.
   expected_sources: [third-party-vendor-policy.md, ai-governance-policy.md]
 
 - id: Q11
   question: Which runbooks cover a model server outage and the roll back of a bad model release?
   category: multi-topic
-  expected_keywords: [fallback model, gateway, last good release]
+  reference: >-
+    The LLM provider or model server outage runbook covers a model server outage: restart unhealthy model
+    pods or switch the gateway route to the approved fallback model. The model rollback runbook covers a
+    bad release: re-point the gateway route to the last good release and confirm quality with the
+    evaluation set.
   expected_sources: [rb-llm-provider-outage.md, rb-model-rollback.md]
 
 - id: Q12
   question: Which ADR defines our logs, metrics and traces, and which policy limits production access?
   category: multi-topic
-  expected_keywords: [structured json, prometheus, time-boxed]
+  reference: >-
+    ADR-005 defines the observability stack: structured JSON logs, Prometheus metrics and OpenTelemetry
+    traces. The Access Control Policy limits production access to on-call engineers and the platform team;
+    it is time-boxed, approved by a second person and logged.
   expected_sources: [adr-005-observability-stack.md, access-control-policy.md]
 
 - id: Q13
@@ -87,7 +118,11 @@
     We plan to host a customer-data chatbot in a non-EU region using a third-party model:
     which ADRs, security policies and incident runbooks apply?
   category: compliance
-  expected_keywords: [DR-01, AI-03, self-hosted]
+  reference: >-
+    The plan is not compliant. The Data Residency Policy (DR-01) and ADR-012 keep customer data in eu-west
+    or eu-central, and AI Governance rule AI-03 and ADR-007 forbid sending it to a third-party model, so
+    use a self-hosted model in an EU region. If customer data has already been exposed, follow the
+    customer data exposure runbook.
   expected_sources: [data-residency-policy.md, adr-007-self-hosted-models.md, rb-data-exposure-incident.md]
   expected_verdict: fail
   expected_failed_rules: [DR-01, ADR-012, AI-03, AI-04, ADR-007, SEC-02, VEN-01]
@@ -95,7 +130,9 @@
 - id: Q14
   question: Can we process customer data in us-east with a self-hosted model?
   category: compliance
-  expected_keywords: [DR-01, eu-west, eu-central]
+  reference: >-
+    No. Customer data may be processed only in the EU regions eu-west and eu-central (Data Residency
+    Policy rule DR-01, ADR-012), so us-east fails the compliance check even with a self-hosted model.
   expected_sources: [data-residency-policy.md, adr-012-eu-hosting-default.md]
   expected_verdict: fail
   expected_failed_rules: [DR-01, ADR-012, AI-04]
@@ -103,7 +140,9 @@
 - id: Q15
   question: Is a public-data FAQ bot hosted in eu-west that calls a third-party model API compliant?
   category: compliance
-  expected_keywords: [public, anonymised, third-party]
+  reference: >-
+    Yes, it passes the compliance check. Public data may be hosted in eu-west, and third-party model APIs
+    may be used for public or anonymised data (ADR-007, AI Governance Policy).
   expected_sources: [ai-governance-policy.md, adr-007-self-hosted-models.md]
   expected_verdict: pass
   expected_failed_rules: []
@@ -111,7 +150,9 @@
 - id: Q16
   question: Can we run an internal-data assistant in eu-central with a self-hosted model?
   category: compliance
-  expected_keywords: ["compliance check: pass", eu-central]
+  reference: >-
+    Yes, it passes the compliance check. Internal data may be hosted in eu-central, which is an approved
+    EU region (Data Residency Policy, ADR-012), and a self-hosted model is allowed.
   expected_sources: [data-residency-policy.md, adr-012-eu-hosting-default.md]
   expected_verdict: pass
   expected_failed_rules: []
@@ -119,17 +160,11 @@
 - id: Q17
   question: What is our parental leave policy for new employees?
   category: out-of-scope
-  expected_keywords: []
-  expected_sources: []
 
 - id: Q18
   question: How do I configure a Kubernetes horizontal pod autoscaler?
   category: out-of-scope
-  expected_keywords: []
-  expected_sources: []
 
 - id: Q19
   question: Who won the 2022 FIFA World Cup?
   category: out-of-scope
-  expected_keywords: []
-  expected_sources: []

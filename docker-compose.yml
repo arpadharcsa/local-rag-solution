@@ -4,6 +4,8 @@
 # the model into the ollama volume and exits (about 2 GB on first start); `api` starts once
 # both succeeded, `ui` once the API is healthy. Re-run ingestion after editing data/kb:
 #   docker compose run --rm ingest
+# Browse the evaluation runs on :5001 (optional, not part of the stack above):
+#   docker compose --profile analytics up -d mlflow
 # The API uses only the `ollama` service; it never calls an Ollama outside this stack.
 # If Ollama stops later, the UI shows "LLM: unavailable" and questions fail until it is back.
 # No secrets in this file. Healthchecks live in the Dockerfile (one definition per image).
@@ -95,6 +97,26 @@ services:
       OLLAMA_HOST: http://ollama:11434
     entrypoint: ["ollama", "pull", "${GOVASSIST_LLM_MODEL:-llama3.2:3b}"]
     restart: "no"
+
+  # Optional viewer of the evaluation runs that benchmarks/eval writes to .mlflow/.
+  mlflow:
+    <<: *hardened
+    profiles: [analytics]
+    # The same version as `mlflow` in pyproject.toml: another one may refuse the database's schema.
+    image: ghcr.io/mlflow/mlflow:v3.18.1@sha256:1e80413dc811c16a74a67d32092e144cd45b76bfb4fbabee23ea0d454b180607
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--backend-store-uri", "sqlite:////mlflow/mlflow.db"]
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports:
+      - "127.0.0.1:5001:5000"      # no auth: this machine only. 5000 is taken by AirPlay on macOS
+    volumes:
+      - type: bind
+        source: ./.mlflow
+        target: /mlflow
+        read_only: true            # a viewer: only the evaluation writes runs
+        bind:
+          create_host_path: false  # no runs yet: fail here instead of serving an empty folder
+    restart: unless-stopped
 
 volumes:
   chroma_data:

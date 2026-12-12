@@ -1,10 +1,30 @@
 # Load-test history
 
 Earlier measurements and the optimisations they led to. The current numbers are in
-[report.md](report.md). All runs: `llama3.2:3b` on Ollama, Apple M4 (24 GB), queries sampled
+[report.html](report.html) and [report_stats.csv](report_stats.csv). All runs: `llama3.2:3b` on Ollama, Apple M4 (24 GB), queries sampled
 from `benchmarks/eval/questions.yaml` with seed 42.
 
 Compare runs only within one section: code, machine load and report format changed between them.
+
+## 2026-12-12: from in-process calls to Locust over HTTP
+
+The load test now sends HTTP requests to the API with Locust. Every section below was measured with the
+earlier script, which called `workflow.run` in-process. Its last run and the first Locust run, on the same
+workflow code and with the same 100 questions, at concurrency 2 and `OLLAMA_NUM_PARALLEL=4`:
+
+| | In-process script | Locust, `POST /ask` |
+|---|---|---|
+| Mean latency | 11.3 s | 12.1 s |
+| p50 | 11.6 s | 12 s |
+| p95 | 21.9 s | 29 s |
+| Max | 29.7 s | 34.7 s |
+| Throughput | 0.178 q/s | 0.165 q/s |
+| Errors | 0 | 0 |
+| LLM calls / query | 4.0 | 4.0 |
+| `answer` s / query | 8.46 | 8.94 |
+
+Both runs made the same number of calls of each kind. The difference is one run each, about half an hour apart, and
+most of it is time inside the LLM calls, so it does not measure the cost of HTTP.
 
 ## 2026-12-12: skip `extract_params` when the question cannot have all three parameters
 

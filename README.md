@@ -40,29 +40,30 @@ The knowledge base is 19 self-written Markdown documents in `data/kb/` (7 ADRs, 
 
 A plain retrieve-then-answer pipeline fails this problem in specific ways, and each
 agentic step exists for one of them. The ablation runs the 19 evaluation questions with
-one step switched off at a time (`python -m benchmarks.eval.ablation`;
+one step switched off at a time (`python -m benchmarks.eval.run_eval --ablation`;
 [reports/eval/ablation.md](reports/eval/ablation.md), with `llama3.2:3b`):
 
 | Plain RAG failure | Agentic step | Full workflow → step switched off |
 |---|---|---|
-| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | workflow recall 0.97 → 0.89; in-scope score 0.86 → 0.78 |
-| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | compliance score 0.88 → 0.73 |
-| The answer names no source, or cites a file no search returned | `verify_answer` (citation check; rewrite once) | multi-topic score 0.78 → 0.69, all of it from one question |
-| A weak search result is answered anyway | relevance grading, query rewrites, explicit "could not answer" | rewrites off: no change (0.86) |
-| All of the above | all off: retrieve, grade, answer | in-scope score 0.86 → 0.70, compliance 0.88 → 0.44; 1.9 instead of 3.9 LLM calls, 4.5 instead of 7.4 s per question |
+| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | context recall 0.97 → 0.89; on multi-topic questions 1.00 → 0.83 |
+| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | context recall on compliance questions 0.88 → 0.67 |
+| The answer names no source, or cites a file no search returned | `verify_answer` (citation check; rewrite once) | not visible in these metrics; it made the model rewrite one draft that named no source (Q09) |
+| A weak search result is answered anyway | relevance grading, query rewrites, explicit "could not answer" | rewrites off: no change (0.97) |
+| All of the above | all off: retrieve, grade, answer | context recall 0.97 → 0.77, on compliance questions 0.88 → 0.33; 1.9 instead of 3.9 LLM calls, 5.0 instead of 7.4 s per question |
 
-Decomposition and tool-driven retrieval carry most of the measurable gain. The answer check
-rejected one draft that named none of its sources (Q09), and the rewrite was complete and
-cited: a real effect, but on one question of 16. Query rewrites do not change the
-score on this knowledge base, because the first search nearly always finds something
-relevant. They cost nothing unless they fire, so they stay on for the cases where it does not.
+Decomposition and tool-driven retrieval carry the measurable gain: the answer is written from the
+right documents. Query rewrites do not change the result on this knowledge base, because the first
+search nearly always finds something relevant. They cost nothing unless they fire, so they stay on
+for the cases where it does not. The gain does not show in the semantic similarity of the answers,
+which is slightly higher for plain RAG (0.78 against 0.75); see
+[Evaluation results](#evaluation-results) for why.
 
 ## Architecture
 
 A [uv](https://docs.astral.sh/uv/) workspace: four packages under `packages/`, three
 deployables. Ingestion is a job that writes the index, the API owns the agent and reads
-the index, and the Streamlit UI only talks HTTP to the API. The evaluation script and the
-load test call the workflow in-process.
+the index, and the Streamlit UI only talks HTTP to the API. The evaluation script calls the
+workflow in-process; the load test sends HTTP requests to the API, like the UI.
 
 | Package (`packages/…`) | Module | Contents | Depends on |
 |---|---|---|---|
@@ -77,7 +78,7 @@ flowchart LR
     UI -- "HTTP: /llm, /ask/stream (NDJSON)" --> API[FastAPI :8000]
     API --> WF[Main workflow StateGraph]
     Eval[benchmarks.eval.run_eval] --> WF
-    Load[benchmarks.loadtest.run] --> WF
+    Load[Locust load test] -- "HTTP: /ask" --> API
     WF --> RAG[[RAG subgraph: retrieve / grade / rewrite]]
     WF --> CC[Compliance tool + rules.yaml]
     RAG --> VS[(Chroma index, ./.chroma)]
@@ -255,7 +256,7 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
   it for a PoC; a second deployment variant would change that. Two seams are
   explicit already: `check_compliance(workload, rules)` is pure, and `grade(llm, ...)` takes its LLM.
 - **No database server.** Chroma is persisted to a folder (a volume in compose). Fewer
-  moving parts for a PoC; the cost is that the API and the load test share one Chroma
+  moving parts for a PoC; the cost is that concurrent requests to the API share one Chroma
   client and one LLM between threads.
 - **Built-in timing.** The `workflow_node` decorator times every node, `timed` wraps the search
   tool, and the LLM client records each call by kind. The UI shows the durations and the load test
@@ -270,7 +271,7 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 
 Needs Docker only. `docker-compose.yml` runs the whole stack, its LLM included; the API
 never calls an Ollama outside it. Three services are built from the one `Dockerfile` (one
-target each), two run the pinned `ollama/ollama` image:
+target each), two run the pinned `ollama/ollama` image, and an optional one shows the evaluation runs:
 
 | Service | Image | What it does |
 |---|---|---|
@@ -279,6 +280,7 @@ target each), two run the pinned `ollama/ollama` image:
 | `ingest` | target `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
 | `api` | target `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
 | `ui` | target `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
+| `mlflow` | `ghcr.io/mlflow/mlflow` | Optional, profile `analytics`: browse the evaluation runs on <http://localhost:5001> (see [Locally (uv)](#locally-uv)) |
 
 `api` starts once `ingest` and `ollama-pull` succeeded, so it never starts without its
 model; `ui` starts once the API is healthy. The backend images bundle the embedding model;
@@ -322,7 +324,7 @@ model and no network. They live in `tests/`, one folder per kind:
 | Folder | What it checks | Real parts |
 | --- | --- | --- |
 | `tests/unit/<package>/` | one module at a time (core, ingest, api, ui, benchmarks) | none: fakes for the index, the API and the LLM |
-| `tests/integration/` | ingestion, the RAG subgraph, the HTTP API, the Streamlit page | Chroma + the embedding model, FastAPI `TestClient`, Streamlit `AppTest` |
+| `tests/integration/` | ingestion, the RAG subgraph, the HTTP API, the Streamlit page, the load test script | Chroma + the embedding model, FastAPI `TestClient`, Streamlit `AppTest`, the `locust` command |
 | `tests/e2e/` | the whole workflow on the sample KB (smoke test) | everything except the LLM |
 | `tests/packaging/` | Dockerfile, compose and README against the committed results | the repository files |
 
@@ -339,15 +341,27 @@ uv run ruff check . && uv run mypy
 Each run writes its results to `reports/tests/` (JUnit `junit.xml`, coverage data;
 `--cov-report=html` adds `reports/tests/html/`). The folder is gitignored.
 
-The evaluation and the load test are benchmarks, not tests. They live in `benchmarks/`, need the
-local model, and call the workflow in-process, so they measure the agent, not HTTP. They write
-the committed result files quoted below to `reports/eval/` and `reports/loadtest/`:
+The evaluation and the load test are benchmarks, not tests. They live in `benchmarks/` and need the
+local model. The evaluation calls the workflow in-process; the load test
+([Locust](https://locust.io)) needs the API running on port 8000. They write the committed result files quoted below to `reports/eval/` and `reports/loadtest/`:
 
 ```bash
 uv run python -m benchmarks.eval.run_eval
-uv run python -m benchmarks.eval.ablation      # one agentic step off at a time
-uv run python -m benchmarks.loadtest.run --queries 100 --concurrency 2 --timeout 300
+uv run python -m benchmarks.eval.run_eval --ablation   # one agentic step off at a time
+uv run locust                                  # load test: 100 questions, 2 users; -u 4 for 4 users
 ```
+
+Every evaluation run is also stored in a local [MLflow](https://mlflow.org) database (`.mlflow/`, gitignored).
+Its UI shows each question with its answer, its scores and the trace of every workflow step and LLM
+call, and compares runs side by side. After at least one evaluation run, start it and open
+<http://localhost:5001>, experiment `govassist-eval`, "Evaluation runs":
+
+```bash
+docker compose --profile analytics up -d mlflow     # stop: docker compose stop mlflow
+```
+
+The container mounts `.mlflow/` read-only, so it only shows results; a new run appears after a page
+reload. Without any run yet it does not start ("bind source path does not exist").
 
 To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core`,
 `govassist-ingest`, `govassist-ui`; `uv add --dev` for a tool), then commit `uv.lock`.
@@ -398,7 +412,7 @@ value outside them stops the API or ingestion with an error naming the variable.
 and the ingestion log the settings in effect at start-up. `.env` is git- and docker-ignored.
 
 Behaviour switches (read on every run). `GOVASSIST_DECOMPOSE`, `GOVASSIST_RULE_EVIDENCE` and
-`GOVASSIST_VERIFY_ANSWER` exist only so that `benchmarks/eval/ablation.py` can switch one agentic
+`GOVASSIST_VERIFY_ANSWER` exist only so that `benchmarks/eval/run_eval.py` can switch one agentic
 step off at a time; leave them on:
 
 | Variable | Default | Effect when changed |
@@ -415,57 +429,50 @@ step off at a time; leave them on:
 3 out-of-scope (topics the knowledge base does not cover). Each runs through
 `workflow.run`. Full report: [reports/eval/results.md](reports/eval/results.md) (and `reports/eval/results.csv`).
 
-What is measured, all deterministic:
+[Ragas](https://docs.ragas.io) supplies the metrics and MLflow runs the questions, averages the scores and
+stores them. No metric calls an LLM: paid judges are out of scope, and `llama3.2:3b` cannot judge (see below).
 
-- **Answer score**, in-scope questions: half for the fraction of expected keywords found
-  in the answer (case-insensitive), half for the fraction of expected source files cited.
-  Out-of-scope questions score 1 when the answer cites nothing and says it could not
-  answer. An error or an empty answer scores 0.
-- **Compliance verdict**: the tool's PASS/FAIL and the exact set of failed rules against
-  the expected ones (a test checks that the expected values are what the tool returns).
-- **Abstention**: out-of-scope questions answered with "could not answer", and in-scope
-  questions wrongly answered that way (false abstentions).
-- **Retrieval only, one node**: plain top-4 vector search and the RAG subgraph on each
-  question as asked (hit@4, recall@4, MRR, precision over expected files), next to the
-  recall of the full workflow with decomposition.
-- **Citation check**: "Answers the workflow's own check found supported" in the report is
-  `verify_answer`'s verdict.
+| Metric | What it measures | Questions |
+|---|---|---|
+| Context recall (Ragas, ID-based) | Share of the expected KB files among the answer's sources | in-scope |
+| Context precision (Ragas, ID-based) | Share of the answer's source files that are expected. A lower bound: the expected files are the minimum, others may be relevant too | in-scope |
+| Semantic similarity (Ragas) | Cosine similarity of the answer and a reference answer, with the index's embedding model | in-scope |
+| Verdict correct | The tool's PASS/FAIL and the exact set of failed rules are the expected ones (a test checks the expected values against the tool) | compliance |
+| Abstention correct | Says "could not answer" and cites nothing for an out-of-scope question, and only there | all |
 
-The keyword score is a lower bound: it looks for exact terms, so a correct answer in other
-words scores 0. The source score does not have that problem, so the report lists both.
+A run that fails, or gives no answer, scores 0.
 
-Committed run, 19 questions, 0 errors: [reports/eval/results.md](reports/eval/results.md) with
-**`llama3.2:3b`** on Ollama (an Apple M4): **Overall score: 0.88**.
+How to read the semantic similarity:
 
-| Metric | Value |
-|---|---|
-| Overall score | **0.88** |
-| Answer score, in-scope (16) | 0.86 |
-| of which source score / keyword score | 0.97 / 0.75 |
-| single-topic / multi-topic / compliance | 0.93 / 0.78 / 0.88 |
-| Compliance verdict correct (status and failed rules) | 4/4 |
-| Out-of-scope questions abstained | 3/3 |
-| False abstentions on in-scope questions | 0/16 |
-| Mean / max seconds per question | 7.2 / 17.6 |
+- It accepts an answer in other words, but **it does not check facts**: a reference answer with "30 days"
+  changed to "60 days" still scores 0.99 against the original.
+- It drops as answers get longer than the reference (about 35 words). Plain RAG writes 134 words per
+  answer and scores 0.78; the full workflow writes 195, covering more documents, and scores 0.75. Use it
+  to notice a change between two versions of the same workflow, not to rank different ones.
+- The embedding model reads 256 tokens, so the end of a longer answer is not scored.
 
-| Retrieval (recall of expected files) | Search, question as asked | RAG subgraph | Full workflow |
-|---|---|---|---|
-| single-topic | 1.00 | 1.00 | 1.00 |
-| multi-topic | 0.83 | 0.83 | 1.00 |
-| compliance | 0.33 | 0.33 | 0.88 |
+Committed run, 19 questions, 0 failed: [reports/eval/results.md](reports/eval/results.md) with
+**`llama3.2:3b`** on Ollama (an Apple M4):
+
+| | all | single-topic | multi-topic | compliance |
+|---|---|---|---|---|
+| Context recall | 0.97 | 1.00 | 1.00 | 0.88 |
+| Context precision | 0.67 | 0.61 | 0.89 | 0.42 |
+| Semantic similarity | 0.75 | 0.76 | 0.78 | 0.71 |
+| Verdict correct | 1.00 | – | – | 1.00 |
+| Abstention correct | 1.00 | 1.00 | 1.00 | 1.00 |
+| Seconds per question | 7.83 | 7.57 | 8.49 | 11.76 |
 
 Conclusions:
 
-- **Retrieval is not the weak part.** The workflow cites 0.97 of the expected files; the one
-  it misses is the EU-hosting ADR in Q16. Q11 and Q12 cite the right documents and still
-  have a keyword score of 0. They ask *which* runbook, ADR or policy applies; the answer
-  names it, while the expected keywords are details from inside the documents. That is a
-  limit of the metric more than of the answer.
+- **Retrieval finds the right documents.** The workflow cites 0.97 of the expected files; the one
+  it misses is the EU-hosting ADR in Q16. Precision is lowest for compliance questions (0.42), because
+  the workflow adds a document for every evaluated rule, and only the main ones are expected.
 - **Decomposition is what makes multi-document questions work.** One search over the
   whole question finds 0.83 of the expected files; splitting it into sub-tasks finds all
-  of them.
+  of them ([reports/eval/ablation.md](reports/eval/ablation.md)).
 - **Tool output should drive retrieval.** Compliance questions retrieve by their wording
-  and find only 0.33 of the policies their verdict rests on. The full workflow, which also
+  and find only 0.33 of the policies their verdict rests on (plain RAG). The full workflow, which also
   searches the documents behind each evaluated rule (`collect_rule_evidence`), finds 0.88.
 - **The verdict is only as good as the extracted parameters.** The rules are deterministic, but
   the LLM reads the parameters. Adding the `scenario` field to the `extract_params` prompt made
@@ -491,23 +498,28 @@ Conclusions:
 
 ## Load-test results
 
-`python -m benchmarks.loadtest.run --queries N --concurrency C`: N queries sampled with replacement
-from the evaluation questions (seed 42), C worker threads calling `workflow.run`
-in-process. The embedding model and the index are loaded before timing starts
-(`store.warm_up()`). Latency statistics cover the successful queries.
+`uv run locust` ([locustfile](benchmarks/loadtest/locustfile.py), settings in `[tool.locust]` in
+`pyproject.toml`) sends 100 questions to `POST /ask` of a running API: sampled with replacement
+from the evaluation questions (seed 42), 2 concurrent users, no pause between questions. The API
+loads the embedding model and the index when it starts; send one question first, so that Ollama has
+loaded the LLM too.
 
-Committed run with `llama3.2:3b`: [reports/loadtest/report.md](reports/loadtest/report.md) (and
-`reports/loadtest/report.json`): 100 queries, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, on an Apple
-M4 (24 GB). Total duration 563.3 s, 100 successes, 0 errors, throughput 0.18 successful
-queries/s, p50 11.618 s, p95 21.901 s, max 29.687 s. Main bottleneck: **LLM: `answer`**.
+Committed run with `llama3.2:3b`, `OLLAMA_NUM_PARALLEL=4`, on an Apple M4 (24 GB): 100 requests, 0 failures,
+0.17 requests/s; latency mean 12.1 s, p50 12.0 s, p95 29.0 s, max 34.7 s (Locust rounds percentiles to two
+digits). Main bottleneck: **LLM: `answer`**.
 
-| Call | Calls / query | Seconds / query | Share of mean latency (11.3 s) |
+Locust writes [reports/loadtest/report.html](reports/loadtest/report.html) (tables and charts; download it
+and open it in a browser) and [reports/loadtest/report_stats.csv](reports/loadtest/report_stats.csv). Their
+`LLM` and `search` rows are the calls inside the `/ask` requests, from the timings the API returns. They are
+not counted as requests in the "Aggregated" row or the charts. Per question:
+
+| Call | Calls / question | Seconds / question | Share of mean latency (12.1 s) |
 |---|---|---|---|
-| LLM: `answer` | 0.9 | 8.46 | 75% |
-| LLM: `grade_batch` | 1.8 | 1.84 | 16% |
-| LLM: `decompose` | 1.0 | 1.29 | 11% |
-| LLM: `extract_params` | 0.2 | 0.35 | 3% |
-| Retrieval (search) | 2.9 | 0.34 | 3% |
+| LLM: `answer` | 0.9 | 8.94 | 74% |
+| LLM: `grade_batch` | 1.8 | 2.39 | 20% |
+| LLM: `decompose` | 1.0 | 1.34 | 11% |
+| LLM: `extract_params` | 0.2 | 0.37 | 3% |
+| search: `retrieval` | 2.9 | 0.29 | 2% |
 | LLM: `rewrite` | 0.1 | 0.08 | 1% |
 
 Sub-tasks run in parallel and their calls are added up, so the shares exceed 100% in total.
@@ -515,7 +527,7 @@ Sub-tasks run in parallel and their calls are added up, so the shares exceed 100
 Bottleneck analysis:
 
 - Writing the answer is the cost: one call of about 10 s for the questions that get one.
-  Retrieval is 3%, so a faster index would not be noticed.
+  Retrieval is 2%, so a faster index would not be noticed.
 - Fewer calls, not faster calls, is what has worked so far. A query needs 4 LLM calls on
   average, and an off-topic question needs no answer call at all.
 - Ollama serves one request at a time by default, so parallel sub-tasks and concurrent users
@@ -526,7 +538,7 @@ Bottleneck analysis:
 Optimization suggestions:
 
 - **Done: fewer LLM calls, and let Ollama decode in parallel.** The latest step skips `extract_params` when the question does not mention all three parameters: 1.0 → 0.2 calls per query, mean latency 12.6 → 11.3 s, throughput 0.159 → 0.178 q/s (+12%). Earlier steps: batch grading, the distance gate, the LLM-free abstention, a tighter decompose prompt and `OLLAMA_NUM_PARALLEL=4`. All measurements are in `reports/loadtest/history.md`.
-- **Next: stream the answer and cache it.** The `answer` call is 75% of the mean latency. Streaming its tokens into the UI cuts the perceived wait to the first words; a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller quantisation is the lever.
+- **Next: stream the answer and cache it.** The `answer` call is 74% of the mean latency. Streaming its tokens into the UI cuts the perceived wait to the first words; a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller quantisation is the lever.
 
 ## Limitations
 
@@ -536,7 +548,8 @@ Optimization suggestions:
   (`llama3.2:3b`); the 19-question evaluation set is small, and the distance cap and
   prompts were tuned on it, so a held-out set would be needed to confirm the scores.
 - `llama3.2:3b` cannot judge faithfulness reliably, so the answer check is citation-only: it finds a
-  missing or invented source, not a wrong statement about a real one.
+  missing or invented source, not a wrong statement about a real one. The evaluation has the same gap:
+  no metric checks the facts in an answer. A stronger local judge with Ragas' `Faithfulness` would close it.
 - The knowledge base is 19 sample documents. Ingestion is incremental and reads Markdown,
   text and PDF, but has no OCR for scanned PDFs and no table extraction.
 - The compliance rules cover three structured parameters (data type, hosting region,

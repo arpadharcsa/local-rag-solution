@@ -1,477 +1,210 @@
-"""Run the evaluation set through the main workflow and score each answer.
+"""Evaluate the workflow on the evaluation set with Ragas metrics, tracked in a local MLflow store.
 
 Usage (build the index first with ``python -m govassist.ingest``)::
 
-    python -m benchmarks.eval.run_eval                  # writes reports/eval/results.md and results.csv
-    python -m benchmarks.eval.run_eval --no-retrieval   # skip the retrieval-only (one node) evaluation
+    python -m benchmarks.eval.run_eval              # writes reports/eval/results.md and results.csv
+    python -m benchmarks.eval.run_eval --ablation   # one agentic step off at a time: reports/eval/ablation.md
+    docker compose --profile analytics up -d mlflow # browse and compare the runs on :5001
 
-Each question runs through ``govassist.api.workflow.run`` on its own. A question whose run
-raises, or that returns an empty answer, scores 0 with the error recorded, and the
-remaining questions are still evaluated. Scores and metrics are deterministic (see
-:mod:`benchmarks.eval.scoring`).
-
-Besides the answer score the report has: compliance verdict accuracy (status and failed
-rules against the expected ones), abstention on out-of-scope questions and false
-abstentions on in-scope ones, seconds per question, and a retrieval-only evaluation of
-one node, the RAG subgraph, next to plain vector search and the full workflow.
+Each configuration is one MLflow run over every question (metrics: :mod:`benchmarks.eval.scorers`).
+The ablation sets the switches of :mod:`govassist.core.config`; the compliance tool runs in every
+configuration, because its verdict does not depend on them.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
-import logging
+import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
+import mlflow
+import pandas as pd
 
 from benchmarks import REPORTS_DIR
-from benchmarks.eval.scoring import (
-    abstained,
-    actual_verdict,
-    cited_files,
-    out_of_scope_score,
-    retrieval_metrics,
-    score_answer,
-    verdict_correct,
-)
-from govassist.core.store import RetrievedChunk
 
-logger = logging.getLogger(__name__)
+from .questions import Question, load_questions
+from .scorers import SCORERS
 
-QUESTIONS_PATH = Path(__file__).resolve().parent / "questions.yaml"
-RESULTS_DIR = REPORTS_DIR / "eval"
-RESULTS_MD = RESULTS_DIR / "results.md"
-RESULTS_CSV = RESULTS_DIR / "results.csv"
-OUT_OF_SCOPE = "out-of-scope"
-COMPLIANCE = "compliance"
-CATEGORIES = ("single-topic", "multi-topic", COMPLIANCE, OUT_OF_SCOPE)
-VERDICTS = ("pass", "fail")
-CSV_FIELDS = (
-    "id",
-    "category",
-    "keyword_score",
-    "source_score",
-    "score",
-    "verdict",
-    "verdict_ok",
-    "abstained",
-    "verified",
-    "seconds",
-    "cited_sources",
-    "error",
-)
+RESULTS_MD = REPORTS_DIR / "eval" / "results.md"
+RESULTS_CSV = REPORTS_DIR / "eval" / "results.csv"
+ABLATION_MD = REPORTS_DIR / "eval" / "ablation.md"
+STORE_DIR = Path(__file__).resolve().parents[2] / ".mlflow"
+EXPERIMENT = "govassist-eval"
+METRICS = [scorer.name for scorer in SCORERS]
+
+FULL = "Full agentic workflow"
+_ALL_OFF = {
+    "GOVASSIST_DECOMPOSE": "off",
+    "GOVASSIST_MAX_REWRITES": "0",
+    "GOVASSIST_RULE_EVIDENCE": "off",
+    "GOVASSIST_VERIFY_ANSWER": "off",
+}
+CONFIGS: dict[str, dict[str, str]] = {
+    FULL: {},
+    "No decomposition": {"GOVASSIST_DECOMPOSE": "off"},
+    "No query rewrites": {"GOVASSIST_MAX_REWRITES": "0"},
+    "No rule evidence": {"GOVASSIST_RULE_EVIDENCE": "off"},
+    "No answer verification": {"GOVASSIST_VERIFY_ANSWER": "off"},
+    "Plain RAG (all of the above off)": _ALL_OFF,
+}
 
 RunFn = Callable[[str], dict[str, Any]]
-SearchFn = Callable[[str], list[RetrievedChunk]]
 
 
-# ------------------------------------------------------------------ question set
-def load_questions(path: Path = QUESTIONS_PATH) -> list[dict[str, Any]]:
-    """The evaluation items; raises ValueError naming the first malformed item."""
-    items = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(items, list) or not items:
-        raise ValueError(f"{path}: expected a non-empty list of questions")
-    for item in items:
-        _validate_item(item)
-    return items
+# ------------------------------------------------------------------------------ evaluation
+def answer_question(run_fn: RunFn, question: str) -> dict[str, Any]:
+    """What the scorers read of one workflow run.
 
-
-def _validate_item(item: object) -> None:
-    """Raise ValueError when one evaluation item is malformed."""
-    qid = item.get("id", "?") if isinstance(item, dict) else "?"
-    if not isinstance(item, dict) or not str(item.get("question", "")).strip():
-        raise ValueError(f"{qid}: missing question")
-    category = item.get("category")
-    if category not in CATEGORIES:
-        raise ValueError(f"{qid}: category must be one of {', '.join(CATEGORIES)}")
-    if category == OUT_OF_SCOPE:
-        if item.get("expected_sources"):
-            raise ValueError(f"{qid}: an out-of-scope question has no expected sources")
-        return
-    _validate_expectations(qid, item)
-    if category == COMPLIANCE:
-        _validate_compliance(qid, item)
-
-
-def _validate_expectations(qid: str, item: dict[str, Any]) -> None:
-    """An in-scope item needs expected keywords and expected sources."""
-    keywords = item.get("expected_keywords")
-    if not keywords:
-        raise ValueError(f"{qid}: needs at least one expected keyword")
-    if not all(isinstance(k, str) and k.strip() for k in keywords):
-        raise ValueError(f"{qid}: expected keywords must be non-empty strings (quote any with ': ')")
-    if not item.get("expected_sources"):
-        raise ValueError(f"{qid}: needs at least one expected source")
-
-
-def _validate_compliance(qid: str, item: dict[str, Any]) -> None:
-    """A compliance item needs an expected verdict and, optionally, a list of failed rules."""
-    if item.get("expected_verdict") not in VERDICTS:
-        raise ValueError(f"{qid}: expected_verdict must be one of {', '.join(VERDICTS)}")
-    if not isinstance(item.get("expected_failed_rules", []), list):
-        raise ValueError(f"{qid}: expected_failed_rules must be a list")
-
-
-# ---------------------------------------------------------------- answer level
-def _yes_no(flag: bool) -> str:
-    return "yes" if flag else "no"
-
-
-def evaluate_question(item: dict[str, Any], run_fn: RunFn) -> dict[str, Any]:
-    """Run one evaluation item and score it; a failing run scores 0 with the error recorded."""
-    out_of_scope = item["category"] == OUT_OF_SCOPE
-    row: dict[str, Any] = {
-        "id": item["id"],
-        "category": item["category"],
-        "keyword_score": None if out_of_scope else 0.0,
-        "source_score": None if out_of_scope else 0.0,
-        "score": 0.0,
-        "verdict": "",
-        "verdict_ok": "",
-        "abstained": "",
-        "verified": "",
-        "seconds": 0.0,
-        "cited_sources": "",
-        "error": "",
-    }
-    start = time.perf_counter()
-    try:
-        state = run_fn(item["question"])
-    except Exception as exc:  # noqa: BLE001 - a failing question scores 0, the rest still run
-        logger.warning("%s failed: %s: %s", item["id"], type(exc).__name__, exc)
-        row["error"] = f"{type(exc).__name__}: {exc}"
-        return row
-    finally:
-        row["seconds"] = time.perf_counter() - start
-    answer = (state.get("answer") or "").strip()
-    files = cited_files(state.get("sources") or [])
-    row["cited_sources"] = " ".join(files)
-    if item["category"] == COMPLIANCE:
-        row["verdict"] = actual_verdict(state.get("compliance_result"))[0]
-        row["verdict_ok"] = _yes_no(
-            verdict_correct(state.get("compliance_result"), item["expected_verdict"], item.get("expected_failed_rules"))
-        )
-    if not answer:
-        row["error"] = "empty answer"
-        return row
-    row["abstained"] = _yes_no(abstained(answer, files))
-    verification = state.get("verification") or {}
-    if verification.get("checked"):
-        row["verified"] = _yes_no(bool(verification.get("faithful")))
-    if out_of_scope:
-        row["score"] = out_of_scope_score(answer, files)
-    else:
-        row.update(score_answer(answer, files, item["expected_keywords"], item["expected_sources"]))
-    return row
-
-
-def evaluate(items: list[dict[str, Any]], run_fn: RunFn) -> list[dict[str, Any]]:
-    """Evaluate every item in order, printing one progress line per question."""
-    rows = []
-    for item in items:
-        row = evaluate_question(item, run_fn)
-        print(
-            f"{row['id']}: {row['score']:.2f} ({row['seconds']:.1f} s)"
-            f"{'  (' + row['error'] + ')' if row['error'] else ''}",
-            flush=True,
-        )
-        rows.append(row)
-    return rows
-
-
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
-
-
-def overall(rows: list[dict[str, Any]]) -> float:
-    """The mean score of every row."""
-    return _mean([r["score"] for r in rows])
-
-
-def _category_means(rows: list[dict[str, Any]]) -> dict[str, float]:
-    """Mean score per category, for the categories that have rows."""
-    means = {}
-    for category in CATEGORIES:
-        scores = [row["score"] for row in rows if row["category"] == category]
-        if scores:
-            means[category] = _mean(scores)
-    return means
-
-
-def _count(rows: list[dict[str, Any]], key: str) -> tuple[int, int]:
-    """``(rows where key == "yes", rows where key was measured)``."""
-    measured = [r for r in rows if r[key] in ("yes", "no")]
-    return sum(1 for r in measured if r[key] == "yes"), len(measured)
-
-
-def summary_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """The report's headline metrics; counts are ``(yes, measured)`` pairs."""
-    in_scope = [r for r in rows if r["category"] != OUT_OF_SCOPE]
-    oos = [r for r in rows if r["category"] == OUT_OF_SCOPE]
-    return {
-        "overall": overall(rows),
-        "in_scope": (_mean([r["score"] for r in in_scope]), len(in_scope)),
-        "keywords": _mean([r["keyword_score"] for r in in_scope]),
-        "sources": _mean([r["source_score"] for r in in_scope]),
-        "verdict": _count([r for r in rows if r["category"] == COMPLIANCE], "verdict_ok"),
-        "oos_abstained": _count(oos, "abstained"),
-        "false_abstentions": _count(in_scope, "abstained"),
-        "verified": _count(rows, "verified"),
-        "mean_seconds": _mean([r["seconds"] for r in rows]),
-        "max_seconds": max((r["seconds"] for r in rows), default=0.0),
-    }
-
-
-# ------------------------------------------------------- retrieval (one node)
-def evaluate_retrieval(items: list[dict[str, Any]], search_fn: SearchFn, rag_fn: RunFn) -> list[dict[str, Any]]:
-    """Retrieval-only metrics per in-scope question, on the question as asked.
-
-    ``search``: plain top-k vector search. ``rag``: the RAG subgraph (search + relevance
-    grading + bounded query rewriting), whose output is what the workflow cites.
+    An error is recorded instead of raised: MLflow keeps no trace of a question whose run
+    raised, so it would be missing from the per-question results.
     """
-    rows = []
-    for item in items:
-        if item["category"] == OUT_OF_SCOPE:
-            continue
-        row: dict[str, Any] = {"id": item["id"], "category": item["category"], "error": ""}
-        try:
-            ranked = [d["metadata"]["source"] for d in search_fn(item["question"])]
-            out = rag_fn(item["question"])
-            kept = [d["metadata"]["source"] for d in out["documents"]]
-        except Exception as exc:  # noqa: BLE001 - recorded per question, the rest still run
-            logger.warning("%s retrieval failed: %s: %s", item["id"], type(exc).__name__, exc)
-            row["error"] = f"{type(exc).__name__}: {exc}"
-            rows.append(row)
-            continue
-        row.update({f"search_{k}": v for k, v in retrieval_metrics(ranked, item["expected_sources"]).items()})
-        row.update({f"rag_{k}": v for k, v in retrieval_metrics(kept, item["expected_sources"]).items()})
-        row["rag_empty"] = 0.0 if kept else 1.0
-        row["rag_rewrites"] = float(out.get("rewrites_used", 0))
-        rows.append(row)
-    return rows
+    start = time.perf_counter()
+    state: dict[str, Any] = {}
+    error = ""
+    try:
+        state = run_fn(question)
+    except Exception as exc:  # noqa: BLE001 - the question scores 0, the others still run
+        error = f"{type(exc).__name__}: {exc}"
+    return {
+        "answer": (state.get("answer") or "").strip(),
+        "sources": list(dict.fromkeys(source["source"] for source in state.get("sources") or [])),
+        "compliance_result": state.get("compliance_result"),
+        "llm_calls": sum(n for call, n in (state.get("call_counts") or {}).items() if call.startswith("llm.")),
+        "seconds": time.perf_counter() - start,
+        "error": error,
+    }
 
 
-RETRIEVAL_COLUMNS = (
-    ("search_hit", "Search hit@k"),
-    ("search_recall", "Search recall@k"),
-    ("search_rr", "Search MRR"),
-    ("rag_recall", "RAG subgraph recall"),
-    ("rag_precision", "RAG subgraph precision"),
-    ("rag_empty", "RAG subgraph empty"),
-    ("rag_rewrites", "Rewrites per query"),
-)
+@contextmanager
+def switches(overrides: dict[str, str]) -> Iterator[None]:
+    """Set the ablation switches for a block (unset ones mean on), then restore them."""
+    saved = {name: os.environ.pop(name) for name in _ALL_OFF if name in os.environ}
+    os.environ.update(overrides)
+    try:
+        yield
+    finally:
+        for name in _ALL_OFF:
+            os.environ.pop(name, None)
+        os.environ.update(saved)
 
 
-def format_retrieval(retrieval: list[dict[str, Any]], rows: list[dict[str, Any]]) -> str:
-    """Per-category means of the retrieval metrics, with the full workflow's recall beside them."""
-    ok = [r for r in retrieval if not r["error"]]
-    header = ["Category", "Questions"] + [label for _, label in RETRIEVAL_COLUMNS] + ["Workflow recall"]
-    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
-    groups = [c for c in CATEGORIES if any(r["category"] == c for r in ok)] + ["all"]
-    for group in groups:
-        sel = [r for r in ok if group in ("all", r["category"])]
-        ids = {r["id"] for r in sel}
-        workflow_recall = _mean([r["source_score"] for r in rows if r["id"] in ids and r["source_score"] is not None])
-        cells = [f"**{group}**" if group == "all" else group, str(len(sel))]
-        cells += [f"{_mean([r[key] for r in sel]):.2f}" for key, _ in RETRIEVAL_COLUMNS]
-        cells.append(f"{workflow_recall:.2f}")
-        lines.append("| " + " | ".join(cells) + " |")
-    failed = [r for r in retrieval if r["error"]]
-    if failed:
-        lines += ["", "Retrieval errors: " + "; ".join(f"{r['id']} {r['error']}" for r in failed)]
-    return "\n".join(lines)
+def evaluate(questions: list[Question], run_fn: RunFn, configuration: str, model: str) -> pd.DataFrame:
+    """Run and score every question as one MLflow run; one row per question, in question order."""
 
+    @mlflow.trace(name="question")
+    def predict(question: str) -> dict[str, Any]:
+        return answer_question(run_fn, question)
 
-# ------------------------------------------------------------------- report
-def _fmt(value: float | None) -> str:
-    return "–" if value is None else f"{value:.2f}"
-
-
-def format_table(rows: list[dict[str, Any]]) -> str:
-    """The per-question results as a Markdown table."""
-    header = ["ID", "Category", "Keywords", "Sources", "Score", "Verdict", "Abstained", "Seconds", "Error"]
-    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
-    for r in rows:
-        verdict = f"{r['verdict']} ({'ok' if r['verdict_ok'] == 'yes' else 'wrong'})" if r["verdict"] else ""
-        cells = [
-            r["id"],
-            r["category"],
-            _fmt(r["keyword_score"]),
-            _fmt(r["source_score"]),
-            f"{r['score']:.2f}",
-            verdict,
-            r["abstained"],
-            f"{r['seconds']:.1f}",
-            r["error"].replace("|", "/"),
-        ]
-        lines.append("| " + " | ".join(cells) + " |")
-    return "\n".join(lines)
-
-
-def _ratio(pair: tuple[int, int]) -> str:
-    hits, total = pair
-    return f"{hits}/{total}" if total else "n/a"
-
-
-def format_summary(rows: list[dict[str, Any]]) -> str:
-    """The headline metrics as a Markdown table."""
-    m = summary_metrics(rows)
-    score, n_in = m["in_scope"]
-    lines = [
-        "| Metric | Value |",
-        "|---|---|",
-        f"| Answer score, in-scope questions ({n_in}) | {score:.2f} |",
-        f"| Source score: expected files cited | {m['sources']:.2f} |",
-        "| Keyword score: expected terms found (a lower bound: a correct answer in other words scores 0)"
-        f" | {m['keywords']:.2f} |",
-        f"| Compliance verdict correct (status and failed rules) | {_ratio(m['verdict'])} |",
-        f"| Out-of-scope questions abstained | {_ratio(m['oos_abstained'])} |",
-        f"| False abstentions on in-scope questions | {_ratio(m['false_abstentions'])} |",
-        f"| Answers the workflow's own check found supported | {_ratio(m['verified'])} |",
-        f"| Mean seconds per question | {m['mean_seconds']:.2f} |",
-        f"| Max seconds per question | {m['max_seconds']:.2f} |",
+    data = [
+        {"inputs": {"question": q.question}, "expectations": q.model_dump(exclude={"question"}, exclude_none=True)}
+        for q in questions
     ]
-    return "\n".join(lines)
+    with switches(CONFIGS[configuration]), mlflow.start_run(run_name=configuration):
+        mlflow.log_params({"llm_model": model, **CONFIGS[configuration]})
+        result = mlflow.genai.evaluate(data=data, predict_fn=predict, scorers=SCORERS).result_df
+    if result is None or len(result) != len(questions):
+        raise RuntimeError(f"MLflow returned results for {0 if result is None else len(result)} questions")
+    names = ["id", "category", *METRICS]
+    rows = result.reindex(columns=[f"{name}/value" for name in names]).set_axis(names, axis="columns")
+    rows[METRICS] = rows[METRICS].astype(float)
+    rows["error"] = [outputs["error"] for outputs in result["response"]]
+    return rows.sort_values("id", ignore_index=True)
 
 
-def render_results(rows: list[dict[str, Any]], model: str, retrieval: list[dict[str, Any]] | None = None) -> str:
-    """The whole ``results.md`` report."""
-    errors = sum(1 for r in rows if r["error"])
-    by_category = ", ".join(f"{c} {m:.2f}" for c, m in _category_means(rows).items())
-    lines = [
-        "# Evaluation results",
+# --------------------------------------------------------------------------------- reports
+def _table(frame: pd.DataFrame) -> str:
+    """``frame`` as a Markdown table, with a dash where a metric does not apply."""
+    readable = frame.rename(columns=lambda name: name.replace("_", " ")).astype(object)
+    return readable.where(readable.notna(), None).to_markdown(index=False, floatfmt=".2f", missingval="–")
+
+
+def _header(title: str, model: str, rows: pd.DataFrame) -> list[str]:
+    failed = rows[rows["error"] != ""]
+    return [
+        f"# {title}",
         "",
         f"- Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         f"- LLM model: {model}",
-        f"- Questions: {len(rows)} ({errors} with an error)",
-        "- Score per in-scope question: 0.5 x expected keywords found in the answer"
-        " + 0.5 x expected sources cited (case-insensitive, deterministic)",
-        "- Score per out-of-scope question: 1 when the answer cites nothing and says it could not answer, else 0",
-        f"- By category: {by_category}",
-        "",
-        f"**Overall score: {overall(rows):.2f}**",
-        "",
-        "## Summary",
-        "",
-        format_summary(rows),
-        "",
-        "## Per question",
-        "",
-        format_table(rows),
+        f"- Questions: {rows['id'].nunique()} (`benchmarks/eval/questions.yaml`)",
+        "- Metrics: `benchmarks/eval/scorers.py`. Each value is the mean over the questions the metric applies to;"
+        " a failed run scores 0.",
+        f"- Failed runs: {'; '.join(failed['id'] + ' ' + failed['error']) or 'none'}",
         "",
     ]
-    if retrieval:
-        lines += [
-            "## Retrieval only (one node: the RAG subgraph)",
-            "",
-            "Each in-scope question as asked, without decomposition. *Search*: plain top-k vector"
-            " search. *RAG subgraph*: search + relevance grading + up to 2 query rewrites; its output"
-            " is what the workflow cites. *Workflow recall*: the expected files the full workflow"
-            " cited (decomposition, rule evidence). Recall and precision are over expected KB files;"
-            " precision is a lower bound, since files outside the expected set may be relevant too.",
-            "",
-            format_retrieval(retrieval, rows),
-            "",
-        ]
+
+
+def render_results(rows: pd.DataFrame, model: str) -> str:
+    """``results.md``: the means overall and per category, then every question."""
+    everything = rows.assign(category="all")
+    means = pd.concat([everything, rows]).groupby("category", sort=False)[METRICS].mean().reset_index()
+    lines = [*_header("Evaluation results", model, rows), "## Summary", "", _table(means), ""]
+    lines += ["## Per question", "", _table(rows.drop(columns="error")), ""]
     return "\n".join(lines)
 
 
-def write_results(
-    rows: list[dict[str, Any]],
-    md_path: Path,
-    csv_path: Path,
-    model: str,
-    retrieval: list[dict[str, Any]] | None = None,
-) -> None:
-    """Write the Markdown report and the CSV of per-question rows."""
-    Path(md_path).write_text(render_results(rows, model, retrieval), encoding="utf-8")
-    with Path(csv_path).open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
-        writer.writeheader()
-        for r in rows:
-            writer.writerow({k: (f"{r[k]:.4f}" if isinstance(r[k], float) else r[k]) for k in CSV_FIELDS})
+def render_ablation(rows: pd.DataFrame, model: str) -> str:
+    """``ablation.md``: the means per configuration, then recall and similarity per category."""
+    lines = _header("Ablation", model, rows)
+    lines += ["## Summary", "", _table(rows.groupby("configuration", sort=False)[METRICS].mean().reset_index()), ""]
+    for metric in ("context_recall", "semantic_similarity"):
+        in_scope = rows.dropna(subset=[metric])
+        per_category = in_scope.groupby(["configuration", "category"], sort=False)[metric].mean().unstack()
+        lines += [f"## {metric.replace('_', ' ').capitalize()} by category", "", _table(per_category.reset_index()), ""]
+    return "\n".join(lines)
 
 
-# ----------------------------------------------------------------------- CLI
-def _llm_model() -> str:
-    from govassist.api.llm import get_llm
+# ------------------------------------------------------------------------------------- CLI
+def _set_up_mlflow() -> None:
+    """Use the local store, record LangGraph traces and run one question at a time."""
+    STORE_DIR.mkdir(exist_ok=True)
+    # Questions answered at the same time would compete for the GPU and distort ``seconds``.
+    os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = "1"
+    # The validation would answer the first question a second time.
+    os.environ["MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION"] = "true"
+    mlflow.set_tracking_uri(f"sqlite:///{STORE_DIR / 'mlflow.db'}")
+    if mlflow.get_experiment_by_name(EXPERIMENT) is None:
+        mlflow.create_experiment(EXPERIMENT, artifact_location=(STORE_DIR / "artifacts").as_uri())
+    mlflow.set_experiment(EXPERIMENT)
+    mlflow.langchain.autolog()
 
-    return get_llm().model
 
-
-def _warm_up() -> None:
+def _load_workflow() -> RunFn:
+    """The real workflow, with its cold start paid before the first timed question."""
+    from govassist.api import workflow
     from govassist.core.store import warm_up
 
     warm_up()
+    return workflow.run
 
 
-def _workflow_run(question: str) -> dict[str, Any]:
-    from govassist.api import workflow
+def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
+    """Evaluate and write the reports; ``run_fn`` replaces the workflow in tests."""
+    from govassist.api.llm import get_llm
 
-    return workflow.run(question)
-
-
-def _search(question: str) -> list[RetrievedChunk]:
-    from govassist.core import config
-    from govassist.core.store import search
-
-    return search(question, k=config.TOP_K)
-
-
-def _rag(question: str) -> dict[str, Any]:
-    from govassist.api.rag.graph import rag_graph
-
-    return rag_graph.invoke({"question": question})
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Command-line options of ``python -m benchmarks.eval.run_eval``."""
     parser = argparse.ArgumentParser(prog="python -m benchmarks.eval.run_eval", description=__doc__.split("\n")[0])
-    parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="evaluation set (YAML)")
-    parser.add_argument("--out", type=Path, default=RESULTS_MD, help="Markdown results file")
-    parser.add_argument("--csv", type=Path, default=RESULTS_CSV, help="CSV results file")
-    parser.add_argument("--no-retrieval", action="store_true", help="skip the retrieval-only evaluation")
-    return parser.parse_args(argv)
+    parser.add_argument("--ablation", action="store_true", help="compare the workflow with its agentic steps off")
+    args = parser.parse_args(argv)
 
-
-def main(
-    argv: list[str] | None = None,
-    run_fn: RunFn | None = None,
-    search_fn: SearchFn | None = None,
-    rag_fn: RunFn | None = None,
-) -> int:
-    """Run the evaluation and write the reports.
-
-    With an injected ``run_fn`` (tests) the retrieval part runs only when ``search_fn`` and
-    ``rag_fn`` are injected too.
-    """
-    args = parse_args(argv)
-    items = load_questions(args.questions)
-    model = _llm_model()
-    if run_fn is None:  # the real workflow: pay the cold start before the first timed question
-        _warm_up()
-        run_fn, search_fn, rag_fn = _workflow_run, search_fn or _search, rag_fn or _rag
-    rows = evaluate(items, run_fn)
-    retrieval = None
-    if not args.no_retrieval and search_fn is not None and rag_fn is not None:
-        retrieval = evaluate_retrieval(items, search_fn, rag_fn)
-    write_results(rows, args.out, args.csv, model, retrieval)
-    print()
-    print(format_summary(rows))
-    if retrieval:
-        print()
-        print(format_retrieval(retrieval, rows))
-    print(f"\nOverall score: {overall(rows):.2f} ({len(rows)} questions, LLM model: {model})")
-    print(f"Results written to {args.out} and {args.csv}")
+    questions, model = load_questions(), get_llm().model
+    run_fn = run_fn or _load_workflow()
+    _set_up_mlflow()
+    if args.ablation:
+        runs = [evaluate(questions, run_fn, name, model).assign(configuration=name) for name in CONFIGS]
+        ABLATION_MD.write_text(render_ablation(pd.concat(runs), model), encoding="utf-8")
+        print(f"Written to {ABLATION_MD}")
+    else:
+        rows = evaluate(questions, run_fn, FULL, model)
+        RESULTS_MD.write_text(render_results(rows, model), encoding="utf-8")
+        rows.to_csv(RESULTS_CSV, index=False, float_format="%.4f")
+        print(f"Written to {RESULTS_MD} and {RESULTS_CSV}")
     return 0
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     sys.exit(main())

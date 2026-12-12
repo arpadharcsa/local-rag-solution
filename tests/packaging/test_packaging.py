@@ -8,16 +8,18 @@ build itself runs in CI; the "newcomer follows the README" walk is a manual chec
 
 from __future__ import annotations
 
-import json
+import csv
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
+import pandas as pd
 import yaml
 
-from benchmarks.eval.run_eval import RESULTS_MD
-from benchmarks.loadtest.run import REPORT_JSON
+from benchmarks import REPORTS_DIR
+from benchmarks.eval.run_eval import RESULTS_CSV
 from tests.support.helpers import ROOT
 
 DOCKERFILE = ROOT / "Dockerfile"
@@ -25,6 +27,7 @@ DOCKERIGNORE = ROOT / ".dockerignore"
 COMPOSE = ROOT / "docker-compose.yml"
 README = ROOT / "README.md"
 ENV_EXAMPLE = ROOT / ".env.example"
+LOADTEST_STATS = REPORTS_DIR / "loadtest" / "report_stats.csv"  # written by Locust, times in ms
 
 README_SECTIONS = (
     "Problem",
@@ -213,11 +216,24 @@ def test_compose_builds_each_service_from_its_target():
         assert build["context"] == "." and build["target"] == name
 
 
-def test_compose_starts_every_service_without_a_profile():
+def test_compose_starts_exactly_the_application_without_a_profile():
     services = _compose()["services"]
-    assert {"ingest", "api", "ui", "ollama", "ollama-pull"} <= set(services)
-    for name, service in services.items():
-        assert not service.get("profiles"), f"{name} must start without any profile"
+    default = {name for name, service in services.items() if not service.get("profiles")}
+    assert default == {"ingest", "api", "ui", "ollama", "ollama-pull"}
+
+
+def test_compose_mlflow_has_the_version_that_writes_the_runs():
+    """The server refuses a database whose schema another version wrote; Dependabot updates the two apart."""
+    dev = tomllib.loads(_text(ROOT / "pyproject.toml"))["dependency-groups"]["dev"]
+    version = next(dep for dep in dev if dep.startswith("mlflow==")).removeprefix("mlflow==")
+    assert _compose()["services"]["mlflow"]["image"].startswith(f"ghcr.io/mlflow/mlflow:v{version}@sha256:")
+
+
+def test_compose_mlflow_is_an_optional_read_only_viewer_on_localhost():
+    mlflow = _compose()["services"]["mlflow"]
+    assert mlflow["profiles"] == ["analytics"]
+    assert all(str(port).startswith("127.0.0.1:") for port in mlflow["ports"]), "MLflow has no authentication"
+    assert all(volume["read_only"] for volume in mlflow["volumes"])
 
 
 def test_compose_runs_ingestion_before_the_api_on_a_shared_index_volume():
@@ -318,24 +334,47 @@ def test_readme_llm_section_explains_install_and_trade_offs():
 
 
 def test_readme_evaluation_numbers_match_the_committed_results():
-    results = _text(RESULTS_MD)
-    overall = re.search(r"\*\*Overall score: ([0-9.]+)\*\*", results).group(1)
+    results = pd.read_csv(RESULTS_CSV)
     section = _section(_text(README), "Evaluation results")
-    assert overall in section
+    for label, metric in {
+        "Context recall": "context_recall",
+        "Context precision": "context_precision",
+        "Semantic similarity": "semantic_similarity",
+        "Verdict correct": "verdict_correct",
+        "Abstention correct": "abstention_correct",
+        "Seconds per question": "seconds",
+    }.items():
+        per_category = results.groupby("category")[metric].mean()
+        values = [results[metric].mean(), *per_category[["single-topic", "multi-topic", "compliance"]]]
+        row = " | ".join([label, *("–" if pd.isna(value) else f"{value:.2f}" for value in values)])
+        assert f"| {row} |" in section, f"README {label} differs from results.csv"
     assert "reports/eval/results.md" in section
     assert "llama3.2:3b" in section, "README must say which model produced the numbers"
 
 
+def _load_test_rows() -> dict[str, dict[str, str]]:
+    return {row["Name"]: row for row in csv.DictReader(_text(LOADTEST_STATS).splitlines())}
+
+
 def test_readme_load_test_numbers_match_the_committed_report():
-    report = json.loads(_text(REPORT_JSON))
+    requests = _load_test_rows()["/ask"]
     section = _section(_text(README), "Load-test results")
-    latency = report["latency_s"]
-    for key in ("p50", "p95", "max"):
-        assert f"{latency[key]:.3f} s" in section, f"README {key} differs from report.json"
-    assert f"{report['throughput_qps']:.2f}" in section
-    assert str(report["successes"]) in section and str(report["errors"]) in section
-    assert f"Main bottleneck: **LLM: `{report['bottleneck']}`**" in section
-    assert "reports/loadtest/report.md" in section
+
+    assert 50 <= int(requests["Request Count"]) <= 200
+    assert f"{requests['Request Count']} requests, {requests['Failure Count']} failures" in section
+    assert f"{float(requests['Requests/s']):.2f} requests/s" in section
+    columns = {"mean": "Average Response Time", "p50": "50%", "p95": "95%", "max": "Max Response Time"}
+    for label, column in columns.items():
+        assert f"{label} {float(requests[column]) / 1000:.1f} s" in section, f"README {label} differs from the report"
+    assert "reports/loadtest/report.html" in section
+
+
+def test_readme_names_the_load_test_bottleneck_and_one_or_two_suggestions():
+    calls = [row for row in _load_test_rows().values() if row["Type"] in ("LLM", "search")]
+    slowest = max(calls, key=lambda row: int(row["Request Count"]) * float(row["Average Response Time"]))
+    section = _section(_text(README), "Load-test results")
+
+    assert f"Main bottleneck: **{slowest['Type']}: `{slowest['Name']}`**" in section
     bullet = re.compile(r"^\s*(-|\d+\.)\s+\*\*")
     suggestions = [line for line in section.splitlines() if bullet.match(line)]
     assert 1 <= len(suggestions) <= 2, "README must list 1-2 optimization suggestions"
