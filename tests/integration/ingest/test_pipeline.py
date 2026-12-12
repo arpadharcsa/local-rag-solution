@@ -1,4 +1,4 @@
-"""USR-001-01: ingestion into a real Chroma index and retrieval from it (embedding model loaded)."""
+"""Ingestion into a real Chroma index and retrieval from it (embedding model loaded)."""
 
 import logging
 import shutil
@@ -16,7 +16,7 @@ from tests.support.helpers import ROOT
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-# ---- USR-001-01/AC-1: build index, summary, idempotency ----------------------------
+# ---- build index, summary, idempotency ----------------------------
 def test_ingest_cli_prints_summary_and_is_idempotent(tmp_path, capsys):
     chroma = tmp_path / ".chroma"
     assert cli.main(["--chroma-dir", str(chroma)]) == 0
@@ -53,7 +53,7 @@ def test_demo_kb_files_exist():
         assert required in names
 
 
-# ---- USR-001-01/AC-2: retrieval with metadata ----------------------------------------
+# ---- retrieval with metadata ----------------------------------------
 def test_search_returns_data_residency_policy_with_metadata(sample_index):
     results = store.search("Which region may we host customer data in?", k=4, chroma_dir=sample_index["path"])
     assert len(results) == 4
@@ -72,7 +72,7 @@ def test_search_without_index_raises_clear_error(tmp_path):
         store.search("x", chroma_dir=tmp_path / "nothing")
 
 
-# ---- USR-001-01/AC-3: bad files are skipped -----------------------------------------
+# ---- bad files are skipped -----------------------------------------
 def test_empty_and_unreadable_files_are_skipped_with_warning(tmp_path, caplog):
     kb = tmp_path / "kb" / "policies"
     kb.mkdir(parents=True)

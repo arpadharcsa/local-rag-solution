@@ -44,17 +44,13 @@ ABLATION_MD = RESULTS_DIR / "ablation.md"
 _ALL_OFF = {
     "GOVASSIST_DECOMPOSE": "off",
     "GOVASSIST_MAX_REWRITES": "0",
-    "GOVASSIST_EXTRA_SEARCH": "off",
     "GOVASSIST_RULE_EVIDENCE": "off",
     "GOVASSIST_VERIFY_ANSWER": "off",
 }
 CONFIGS: dict[str, tuple[str, dict[str, str]]] = {
     "full": ("Full agentic workflow", {}),
     "no_decompose": ("No decomposition", {"GOVASSIST_DECOMPOSE": "off"}),
-    "no_retries": (
-        "No corrective retrieval (no rewrites, no extra search)",
-        {"GOVASSIST_MAX_REWRITES": "0", "GOVASSIST_EXTRA_SEARCH": "off"},
-    ),
+    "no_retries": ("No query rewrites", {"GOVASSIST_MAX_REWRITES": "0"}),
     "no_rule_evidence": ("No rule evidence", {"GOVASSIST_RULE_EVIDENCE": "off"}),
     "no_verify": ("No answer verification", {"GOVASSIST_VERIFY_ANSWER": "off"}),
     "plain_rag": ("Plain RAG: retrieve, grade, answer (all of the above off)", _ALL_OFF),

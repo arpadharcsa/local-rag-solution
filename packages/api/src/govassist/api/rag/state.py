@@ -3,21 +3,15 @@
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Required, TypedDict
+from typing import Annotated, TypedDict
 
 from govassist.core.store import RetrievedChunk
 
 
-class RagInput(TypedDict, total=False):
-    """All a caller has to provide: ``question``. ``query`` is optional.
+class RagInput(TypedDict):
+    """All a caller provides: the ``question`` the chunks must be relevant to (also the first search query)."""
 
-    question  what the chunks must be relevant to: grading always uses it
-    query     the first search query, when it differs from the question (the main
-              workflow's broadened extra search); default: the question
-    """
-
-    question: Required[str]
-    query: str
+    question: str
 
 
 class RagStep(TypedDict):
@@ -47,7 +41,7 @@ class RagState(TypedDict, total=False):
     """The subgraph's internal state: its input, output and working keys."""
 
     question: str
-    query: str
+    query: str  # the current search query: the question, then each rewrite
     documents: list[RetrievedChunk]
     graded: list[RetrievedChunk]
     rewrites_used: int

@@ -1,11 +1,11 @@
-"""Streamlit chat page ``EPIC-002-ChatPage`` (USR-002-03), driven headless with ``AppTest``.
+"""Streamlit chat page, driven headless with ``AppTest``.
 
-Covers USR-002-03/AC-1 (steps visible while the agent works), AC-2 (sources and the
-compliance result accompany the answer) and AC-3 (errors are shown, not fatal), plus the
-UI spec's states: welcome, running, complete, no-compliance, no-sources, dummy-mode,
-error, empty-answer and backend-unreachable. Every test runs on the dummy LLM. The page
-talks to the real API served in-process (``conftest.py``); the workflow behind it is the
-real one over the sample index unless a test replaces ``workflow.stream``.
+Covers the steps shown while the agent works, the sources and the compliance result next
+to the answer, errors that are shown and not fatal, and the page's states: welcome,
+running, complete, no-compliance, no-sources, error, empty-answer and backend-unreachable.
+Every test runs on the dummy LLM. The page talks to the real API served in-process
+(``conftest.py``); the workflow behind it is the real one over the sample index unless a
+test replaces ``workflow.stream``.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def _chat_input_proto(at: AppTest):
 def _updates(answer: str):
     """A short scripted workflow run (stream_mode="updates" events)."""
     step = lambda name, detail: {"name": name, "detail": detail, "status": "done", "duration": 0.1}
-    yield {"decompose": {"subtasks": ["q"], "steps": [step("decompose", "1 sub-task")], "timings": {}}}
+    yield {"decompose": {"subtasks": ["q"], "steps": [step("decompose", "1 sub-task")]}}
     yield {
         "extract_compliance_params": {
             "compliance_params": {},
@@ -81,10 +81,15 @@ def _updates(answer: str):
                     "duration": 0.1,
                 }
             ],
-            "timings": {},
         }
     }
     yield {"synthesize_answer": {"answer": answer, "sources": [], "steps": [step("synthesize_answer", "x")]}}
+
+
+async def _as_async(events):
+    """``events`` as an async generator, as ``workflow.stream`` is."""
+    for event in events:
+        yield event
 
 
 @pytest.fixture
@@ -126,11 +131,12 @@ def test_llm_status_shows_the_local_model_name():
 
 def test_llm_status_shows_why_the_local_model_is_unavailable(monkeypatch):
     from govassist.api import llm
+    from govassist.api.llm import factory
 
     def unavailable(model, base_url):
         raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
 
-    monkeypatch.setattr(llm, "_connect", unavailable)
+    monkeypatch.setattr(factory, "connect", unavailable)
     at = _app()
 
     (error,) = at.sidebar.error
@@ -157,7 +163,7 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
 
     (assistant,) = _messages(at, "assistant")
 
-    # AC-1: the steps panel, collapsed on completion to "N steps · X s"
+    # the steps panel, collapsed on completion to "N steps · X s"
     (status,) = assistant.status
     rows = _rows(status)
     assert re.fullmatch(rf"{len(rows)} steps · \d+\.\d s", status.label)
@@ -182,9 +188,8 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     assert "Completeness check" in names
     assert names[-4:] == ["Compliance check", "Collect rule evidence", "Synthesize answer", "Verify answer"]
     assert names.index("Compliance check") > max(i for i, n in enumerate(names) if n == "Completeness check")
-    assert "Searching again" not in names
 
-    # AC-2: answer, then the compliance check (FAIL, cited rules), then the sources
+    # the answer, then the compliance check (FAIL, cited rules), then the sources
     text = _text(assistant)
     first_line = expected["answer"].splitlines()[0]
     assert first_line in text
@@ -230,7 +235,6 @@ def test_single_topic_question_has_no_compliance_check(workflow_module):
     rows = _rows(assistant.status[0])
     assert any("Compliance check skipped" in r and "parameters not determinable" in r for r in rows)
     assert sum("Research sub-task" in r for r in rows) == 1
-    assert not any("Searching again" in r for r in rows)
 
     text = _text(assistant)
     assert "Compliance check:" not in text
@@ -238,12 +242,11 @@ def test_single_topic_question_has_no_compliance_check(workflow_module):
     assert "data-residency-policy.md" in text
 
 
-def test_no_sources_question_shows_retry_and_failed_rows_and_could_not_answer(workflow_module):
+def test_no_sources_question_shows_failed_rows_and_could_not_answer(workflow_module):
     at = _ask(_app(), OFF_TOPIC)
     (assistant,) = _messages(at, "assistant")
 
     rows = _rows(assistant.status[0])
-    assert any("Searching again" in r and " · Retry · " in r for r in rows)
     assert any(" · Failed · " in r for r in rows)
 
     assert "Could not answer" in _text(assistant)
@@ -278,9 +281,8 @@ def test_running_state_disables_input_and_streams_steps(monkeypatch):
 def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow_module):
     real_stream = workflow_module.stream
 
-    def failing(question):
-        events = _updates("x")
-        yield next(events)
+    async def failing(question):
+        yield next(_updates("x"))
         raise workflow_module.NodeFailedError("extract_compliance_params", RuntimeError("LLM unreachable"))
 
     monkeypatch.setattr(workflow_module, "stream", failing)
@@ -309,7 +311,7 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
 
 
 def test_empty_answer_shows_the_no_answer_error(monkeypatch, workflow_module):
-    monkeypatch.setattr(workflow_module, "stream", lambda question: _updates("   "))
+    monkeypatch.setattr(workflow_module, "stream", lambda question: _as_async(_updates("   ")))
     at = _ask(_app(), "anything")
 
     (assistant,) = _messages(at, "assistant")

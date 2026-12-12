@@ -10,7 +10,8 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
   Streamlit, PyYAML, pytest.
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
   `core/` (`govassist.core`: `config`, `timing`, `store`), `ingest/` (`govassist.ingest`: pipeline),
-  `api/` (`govassist.api`: `llm`, `state`, `workflow`, `rag/`, `compliance/`, `server`),
+  `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm/`, `state`, `workflow/`, `rag/`,
+  `compliance/`, `server`),
   `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has
   `src/govassist/<name>/`. Root: `data/kb/`, `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real
   model, not pytest), `reports/` (`eval/`, `loadtest/`: committed benchmark results; `tests/`: gitignored
@@ -56,9 +57,11 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
   (`tests/support/dummy_llm.py`) must be a drop-in for real providers, so tests stay meaningful.
 - *Interface segregation*: keep interfaces small; a caller depends only on the methods it uses
   (`typing.Protocol` for narrow seams).
-- *Dependency inversion*: core logic depends on abstractions and receives its collaborators (LLM, vector store,
-  rules) as arguments; construct concrete objects at the edges (`get_llm()`, `ingest.py`, `ui/app.py`). This is
-  what keeps `pytest` offline.
+- *Dependency inversion*: pure logic takes what it works on as arguments (`check_compliance(workload, rules)`,
+  `grade(llm, ...)`). The graph nodes reach each collaborator through one module-level seam (`get_llm()`,
+  `search_tool`, `compliance_tool`, `get_settings()`) and depend on its interface (`BaseLLM`), not on a concrete
+  class. Tests replace the seam, which is what keeps `pytest` offline. Full injection into the graph is a
+  deliberate non-goal for this PoC (see README, "Design decisions").
 
 **Clean Code**
 - Intention-revealing names; no abbreviations beyond the domain's own (RAG, LLM, KB).
@@ -68,6 +71,6 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
 - Fail loudly at boundaries with specific exceptions; never swallow errors silently.
 - Comments explain *why*, not *what*; a docstring on every public module, class and function.
 - No duplication: extract shared logic once it is truly the same concept, not merely similar-looking code.
-- Leave code cleaner than you found it, but keep refactors inside the task's scope; file anything larger as a
-  `submit_feedback` `improvement`.
+- Leave code cleaner than you found it, but keep refactors inside the task's scope; report anything larger
+  instead of doing it.
 - Tests are code too: one behaviour per test, Arrange-Act-Assert, descriptive names, no network.

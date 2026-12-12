@@ -1,22 +1,21 @@
-"""USR-001-03: LLM client tests. Ollama is always mocked."""
+"""LLM client tests. Ollama is always mocked."""
+
+from typing import get_args
 
 import pytest
 
 from govassist.api import llm
+from govassist.api.llm import factory, ollama
+from govassist.api.prompts import PROMPTS, PromptKind
 from govassist.core.timing import TimingAccumulator, use_accumulator
 
-REAL_CONNECT = llm._connect  # saved before tests/conftest.py replaces it with the dummy
+REAL_CONNECT = factory.connect  # saved before tests/conftest.py replaces it with the dummy
 
 
 @pytest.fixture
 def real_ollama_client(monkeypatch):
     """``get_llm()`` connects to (a mocked) Ollama again, as in production."""
-    monkeypatch.setattr(llm, "_connect", REAL_CONNECT)
-
-
-def test_unknown_prompt_kind_rejected():
-    with pytest.raises(ValueError):
-        llm.get_llm().invoke("poetry", "x")
+    monkeypatch.setattr(factory, "connect", REAL_CONNECT)
 
 
 def test_calls_are_timed_by_prompt_kind():
@@ -34,7 +33,7 @@ def test_unreachable_ollama_raises_llm_unavailable(monkeypatch):
     def refuse(base_url, timeout):
         raise ConnectionError("refused")
 
-    monkeypatch.setattr(llm, "_fetch_tags", refuse)
+    monkeypatch.setattr(ollama, "_fetch_tags", refuse)
 
     with pytest.raises(llm.LLMUnavailableError, match="unreachable at http://localhost:11434"):
         llm.get_llm()
@@ -48,7 +47,7 @@ def test_ping_uses_two_second_timeout(monkeypatch):
         seen["timeout"] = timeout
         raise TimeoutError
 
-    monkeypatch.setattr(llm, "_fetch_tags", fake)
+    monkeypatch.setattr(ollama, "_fetch_tags", fake)
 
     with pytest.raises(llm.LLMUnavailableError):
         llm.get_llm()
@@ -57,7 +56,7 @@ def test_ping_uses_two_second_timeout(monkeypatch):
 
 @pytest.mark.usefixtures("real_ollama_client")
 def test_missing_model_raises_with_the_pull_command(monkeypatch):
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["mistral:7b"])
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: ["mistral:7b"])
 
     with pytest.raises(llm.LLMUnavailableError, match=r"ollama pull llama3\.2:3b"):
         llm.get_llm()
@@ -66,8 +65,8 @@ def test_missing_model_raises_with_the_pull_command(monkeypatch):
 @pytest.mark.usefixtures("real_ollama_client")
 def test_a_failure_is_not_cached_so_a_model_pulled_later_is_used(monkeypatch):
     tags = []  # the model is still downloading
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: list(tags))
-    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: _FakeChat())
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: list(tags))
+    monkeypatch.setattr(ollama, "_build_chat_model", lambda m, b, t, n: _FakeChat())
     with pytest.raises(llm.LLMUnavailableError):
         llm.get_llm()
 
@@ -80,15 +79,15 @@ def test_a_failure_is_not_cached_so_a_model_pulled_later_is_used(monkeypatch):
 @pytest.mark.usefixtures("real_ollama_client")
 def test_a_working_client_is_cached_and_not_probed_again(monkeypatch):
     probes = []
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: probes.append(1) or ["llama3.2:3b"])
-    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: _FakeChat())
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: probes.append(1) or ["llama3.2:3b"])
+    monkeypatch.setattr(ollama, "_build_chat_model", lambda m, b, t, n: _FakeChat())
 
     first = llm.get_llm()
 
     assert llm.get_llm() is first and len(probes) == 1
 
 
-# ---- USR-001-03/AC-1: ollama path, no API key, localhost only ----------------------
+# ---- ollama path, no API key, localhost only ----------------------
 class _FakeChat:
     def __init__(self):
         self.calls = []
@@ -114,8 +113,8 @@ def test_ollama_client_uses_local_model_without_api_key(monkeypatch):
         built.setdefault("max_tokens", {})[max_tokens] = True
         return fake
 
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
-    monkeypatch.setattr(llm, "_build_chat_model", fake_build)
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
+    monkeypatch.setattr(ollama, "_build_chat_model", fake_build)
     client = llm.get_llm()
     assert client.model == "llama3.2:3b"
     assert client.invoke("answer", "Say hello") == "hello from local model"
@@ -135,23 +134,23 @@ def test_default_base_url_is_localhost_and_env_overrides(monkeypatch):
 
 
 def test_model_name_present_matching():
-    assert llm._model_present("llama3.2:3b", ["llama3.2:3b"])
-    assert llm._model_present("llama3.2", ["llama3.2:latest"])
-    assert not llm._model_present("llama3.2:3b", ["llama3.2:1b"])
+    assert ollama._model_present("llama3.2:3b", ["llama3.2:3b"])
+    assert ollama._model_present("llama3.2", ["llama3.2:latest"])
+    assert not ollama._model_present("llama3.2:3b", ["llama3.2:1b"])
 
 
 @pytest.mark.usefixtures("real_ollama_client")
 def test_every_prompt_kind_has_an_output_cap(monkeypatch):
     """A small model can loop; every Ollama call must have a num_predict cap."""
     caps = {}
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
-    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: caps.setdefault(n, object()))
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
+    monkeypatch.setattr(ollama, "_build_chat_model", lambda m, b, t, n: caps.setdefault(n, object()))
     client = llm.get_llm()
-    caps_by_kind = {kind: spec.max_tokens for kind, spec in llm.PROMPTS.items()}
-    assert set(caps_by_kind) == set(llm.PROMPT_KINDS)
+    caps_by_kind = {kind: spec.max_tokens for kind, spec in PROMPTS.items()}
+    assert set(caps_by_kind) == set(get_args(PromptKind))
     assert all(0 < n <= 1000 for n in caps_by_kind.values())
-    assert caps_by_kind["grade"] <= 10 and caps_by_kind["judge"] <= 10  # one-word answers
-    assert set(client._chats) == set(llm.PROMPT_KINDS)
+    assert caps_by_kind["grade"] <= 10  # a one-word answer
+    assert set(client._chats) == set(get_args(PromptKind))
 
 
 @pytest.mark.usefixtures("real_ollama_client")
@@ -167,10 +166,10 @@ def test_a_structured_call_constrains_ollama_to_the_schema(monkeypatch):
             super().invoke(messages)
             return llm.Verdict("yes")
 
-    monkeypatch.setattr(llm, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
-    monkeypatch.setattr(llm, "_build_chat_model", lambda m, b, t, n: StructuredChat())
+    monkeypatch.setattr(ollama, "_fetch_tags", lambda b, t: ["llama3.2:3b"])
+    monkeypatch.setattr(ollama, "_build_chat_model", lambda m, b, t, n: StructuredChat())
 
-    assert llm.get_llm().invoke_structured("judge", "Question: q", llm.Verdict).yes
+    assert llm.get_llm().invoke_structured("grade", "Question: q", llm.Verdict).yes
     assert structured == {"schema": llm.Verdict, "method": "json_schema"}
 
 
@@ -181,5 +180,5 @@ def test_structured_calls_are_timed_by_prompt_kind():
 
 
 def test_ollama_client_passes_the_cap_to_chatollama():
-    chat = llm._build_chat_model("llama3.2:3b", "http://localhost:11434", 30, 64)
+    chat = ollama._build_chat_model("llama3.2:3b", "http://localhost:11434", 30, 64)
     assert chat.num_predict == 64 and chat.temperature == 0

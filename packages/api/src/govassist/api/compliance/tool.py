@@ -1,22 +1,25 @@
-"""Deterministic compliance-check tool (USR-002-02).
+"""Deterministic compliance check.
 
-``check_compliance(data_type, hosting_region, model_type, scenario="planned_solution")``
-evaluates a planned solution or an incident against the rules in ``rules.yaml``. It is a
-pure function of its arguments (no LLM, no I/O after the rules are loaded once) and is
-also a LangChain tool, so both work::
+:func:`check_compliance` evaluates a :class:`Workload` (a planned solution or an incident)
+against governance rules (:mod:`.rules`). It is a pure function of its arguments: no LLM,
+no I/O, and the rules are passed in::
 
-    check_compliance("customer_pii", "us-east", "third_party_api")
-    check_compliance.invoke({"data_type": "customer_pii", ...})
+    check_compliance(
+        Workload(data_type="customer_pii", hosting_region="us-east", model_type="third_party_api"),
+        load_rules(),
+    )
 
-Result on valid input::
+Result::
 
     {"status": "pass" | "fail",
      "results": [{"rule_id", "passed", "explanation", "source"}, ...]}
 
-Rules whose ``applies_when`` does not match are omitted; the status is ``fail`` when any
-evaluated rule fails. Result order follows the rules file.
+Rules whose ``when`` does not match are omitted; the status is ``fail`` when any evaluated
+rule fails. Result order follows the rules.
 
-Result on a missing or unsupported value (no ``status`` key)::
+:data:`compliance_tool` is the LangChain tool the workflow calls: the
+adapter at the edge that takes the parameters as strings, checks them against the shipped
+rules, and returns a missing or unsupported value as data rather than raising::
 
     {"error": "invalid_parameter", "parameter": <name>, "allowed_values": [...],
      "message": <readable sentence>}
@@ -24,57 +27,90 @@ Result on a missing or unsupported value (no ``status`` key)::
 
 from __future__ import annotations
 
-from functools import lru_cache
-from pathlib import Path
-from typing import Any, Literal, get_args
+from collections.abc import Iterable, Mapping
+from typing import Literal, TypedDict
 
-import yaml
 from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, ValidationError
 
-RULES_PATH = Path(__file__).with_name("rules.yaml")
+from .rules import ALLOWED_VALUES, DataType, HostingRegion, Matcher, ModelType, Rule, Scenario, load_rules
 
-DataType = Literal["public", "internal", "customer_pii"]
-HostingRegion = Literal["eu-west", "eu-central", "us-east", "ap-south"]
-ModelType = Literal["self_hosted", "third_party_api"]
-Scenario = Literal["planned_solution", "incident"]
-ALLOWED_VALUES: dict[str, list[str]] = {
-    "data_type": list(get_args(DataType)),
-    "hosting_region": list(get_args(HostingRegion)),
-    "model_type": list(get_args(ModelType)),
-    "scenario": list(get_args(Scenario)),
-}
-DEFAULT_SCENARIO = "planned_solution"
+DEFAULT_SCENARIO: Scenario = "planned_solution"
 
 
-@lru_cache(maxsize=1)
-def load_rules() -> tuple[dict[str, Any], ...]:
-    """The rules from ``rules.yaml``, read once. Treat the returned dicts as read-only."""
-    data = yaml.safe_load(RULES_PATH.read_text(encoding="utf-8"))
-    return tuple(data["rules"])
+class Workload(BaseModel):
+    """A planned solution or an incident, as the compliance check sees it."""
+
+    data_type: DataType
+    hosting_region: HostingRegion
+    model_type: ModelType
+    scenario: Scenario = DEFAULT_SCENARIO
 
 
-def _matches(matcher: dict[str, list[str]], params: dict[str, str]) -> bool:
+class RuleResult(TypedDict):
+    """The outcome of one evaluated rule."""
+
+    rule_id: str
+    passed: bool
+    explanation: str
+    source: str
+
+
+class ComplianceResult(TypedDict):
+    """The verdict of a compliance check and the rules behind it."""
+
+    status: Literal["pass", "fail"]
+    results: list[RuleResult]
+
+
+class InvalidParameter(TypedDict):
+    """The tool's answer to a missing or unsupported parameter."""
+
+    error: Literal["invalid_parameter"]
+    parameter: str
+    allowed_values: list[str]
+    message: str
+
+
+def _matches(matcher: Matcher, values: Mapping[str, str]) -> bool:
     """True when every field in ``matcher`` has one of its listed values."""
-    return all(params[field] in values for field, values in matcher.items())
+    return all(values[field] in allowed for field, allowed in matcher.items())
 
 
-def _invalid(parameter: str, value: object) -> dict[str, Any]:
+def check_compliance(workload: Workload, rules: Iterable[Rule]) -> ComplianceResult:
+    """Evaluate the rules that apply to ``workload``; ``fail`` when any of them fails."""
+    values = workload.model_dump()
+    results = [
+        RuleResult(
+            rule_id=rule.id,
+            passed=_matches(rule.require, values),
+            explanation=rule.explanation,
+            source=rule.source,
+        )
+        for rule in rules
+        if _matches(rule.when, values)
+    ]
+    status: Literal["pass", "fail"] = "pass" if all(r["passed"] for r in results) else "fail"
+    return ComplianceResult(status=status, results=results)
+
+
+def _invalid(parameter: str, value: object) -> InvalidParameter:
     allowed = ALLOWED_VALUES[parameter]
     shown = "missing" if value in (None, "") else f"{value!r} is not supported"
-    return {
-        "error": "invalid_parameter",
-        "parameter": parameter,
-        "allowed_values": list(allowed),
-        "message": f"Invalid parameter '{parameter}': {shown}. Allowed values: {', '.join(allowed)}.",
-    }
+    return InvalidParameter(
+        error="invalid_parameter",
+        parameter=parameter,
+        allowed_values=list(allowed),
+        message=f"Invalid parameter '{parameter}': {shown}. Allowed values: {', '.join(allowed)}.",
+    )
 
 
-def _check_compliance(
+def check_parameters(
     data_type: str | None = None,
     hosting_region: str | None = None,
     model_type: str | None = None,
     scenario: str | None = DEFAULT_SCENARIO,
-) -> dict[str, Any]:
+) -> ComplianceResult | InvalidParameter:
     """Check a planned solution or incident against the governance rules.
 
     Args:
@@ -90,34 +126,16 @@ def _check_compliance(
         "model_type": model_type,
         "scenario": DEFAULT_SCENARIO if scenario is None else scenario,
     }
-    for name, value in params.items():
-        if value not in ALLOWED_VALUES[name]:
-            return _invalid(name, value)
-    valid: dict[str, str] = {k: str(v) for k, v in params.items()}
-
-    results = [
-        {
-            "rule_id": rule["id"],
-            "passed": not _matches(rule["violated_when"], valid),
-            "explanation": rule["explanation"],
-            "source": rule["source"],
-        }
-        for rule in load_rules()
-        if _matches(rule["applies_when"], valid)
-    ]
-    status = "pass" if all(r["passed"] for r in results) else "fail"
-    return {"status": status, "results": results}
+    try:
+        workload = Workload.model_validate(params)
+    except ValidationError as exc:
+        parameter = str(exc.errors()[0]["loc"][0])  # fields validate in order: report the first bad one
+        return _invalid(parameter, params[parameter])
+    return check_compliance(workload, load_rules())
 
 
-class _CallableTool(StructuredTool):
-    """A LangChain tool that can also be called like the plain function it wraps."""
-
-    def __call__(self, *args: str | None, **kwargs: str | None) -> dict[str, Any]:
-        return self.func(*args, **kwargs)  # type: ignore[misc]  # func is set by from_function
-
-
-check_compliance = _CallableTool.from_function(
-    func=_check_compliance,
+compliance_tool = StructuredTool.from_function(
+    func=check_parameters,
     name="check_compliance",
     description=(
         "Deterministic governance compliance check for a planned solution or an incident. "

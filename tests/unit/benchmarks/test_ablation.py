@@ -23,11 +23,11 @@ def _item(i, category="single-topic"):
 
 def test_switches_are_set_inside_the_block_and_restored_after(monkeypatch):
     monkeypatch.setenv("GOVASSIST_DECOMPOSE", "on")
-    monkeypatch.delenv("GOVASSIST_EXTRA_SEARCH", raising=False)
-    with ablation.switches({"GOVASSIST_EXTRA_SEARCH": "off"}):
+    monkeypatch.delenv("GOVASSIST_RULE_EVIDENCE", raising=False)
+    with ablation.switches({"GOVASSIST_RULE_EVIDENCE": "off"}):
         assert os.environ.get("GOVASSIST_DECOMPOSE") is None  # unset = on: a config starts from all-on
-        assert os.environ["GOVASSIST_EXTRA_SEARCH"] == "off"
-    assert os.environ["GOVASSIST_DECOMPOSE"] == "on" and "GOVASSIST_EXTRA_SEARCH" not in os.environ
+        assert os.environ["GOVASSIST_RULE_EVIDENCE"] == "off"
+    assert os.environ["GOVASSIST_DECOMPOSE"] == "on" and "GOVASSIST_RULE_EVIDENCE" not in os.environ
 
 
 def test_run_config_runs_under_its_switches_and_counts_llm_calls():

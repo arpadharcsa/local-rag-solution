@@ -1,11 +1,9 @@
-"""EPIC-003 task 8: Docker packaging and README.
+"""Docker packaging and README, as far as they are machine-checkable.
 
-Covers USR-003-03/AC-1..3 and USR-001-03/AC-3 as far as they are machine-checkable, for
-the uv workspace layout: one Dockerfile with an ``ingest``, ``api`` and ``ui`` target built
+The uv workspace layout: one Dockerfile with an ``ingest``, ``api`` and ``ui`` target built
 from ``uv.lock``; compose runs ingestion as a one-shot job before the API, and the UI after
 it; the README holds every required section with the committed numbers. The container
-build itself and the "newcomer follows the README" walk are manual checks (QA strategy,
-section 5).
+build itself runs in CI; the "newcomer follows the README" walk is a manual check.
 """
 
 from __future__ import annotations
@@ -116,7 +114,7 @@ def _args(instructions: list[tuple[str, str]], keyword: str) -> str:
     return " ".join(args for kw, args in instructions if kw == keyword)
 
 
-# --- Dockerfile (USR-003-03/AC-1) -------------------------------------------
+# --- Dockerfile -------------------------------------------
 
 
 def test_dockerfile_has_an_ingest_api_and_ui_target_on_python_313_slim():
@@ -264,7 +262,7 @@ def test_env_example_lists_exactly_the_settings():
     assert listed == {ENV_PREFIX + name.upper() for name in fields}
 
 
-# --- README (USR-003-03/AC-3, USR-001-03/AC-3) ------------------------------
+# --- README ------------------------------
 
 
 def test_readme_has_every_required_section():
@@ -336,7 +334,7 @@ def test_readme_load_test_numbers_match_the_committed_report():
         assert f"{latency[key]:.3f} s" in section, f"README {key} differs from report.json"
     assert f"{report['throughput_qps']:.2f}" in section
     assert str(report["successes"]) in section and str(report["errors"]) in section
-    assert report["bottleneck"].lower() in section.lower()
+    assert f"Main bottleneck: **LLM: `{report['bottleneck']}`**" in section
     assert "reports/loadtest/report.md" in section
     bullet = re.compile(r"^\s*(-|\d+\.)\s+\*\*")
     suggestions = [line for line in section.splitlines() if bullet.match(line)]

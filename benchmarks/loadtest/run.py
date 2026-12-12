@@ -1,4 +1,4 @@
-"""Load test of the main workflow with latency metrics and a bottleneck report (USR-003-02).
+"""Load test of the main workflow with latency metrics and a bottleneck report.
 
 Usage (build the index first with ``python -m govassist.ingest``)::
 
@@ -8,8 +8,8 @@ Sends ``--queries`` (50-200) questions, sampled with replacement from the evalua
 (``benchmarks/eval/questions.yaml``), to ``govassist.api.workflow.run`` in-process from ``--concurrency``
 (1-4) worker threads. A query that raises, or runs longer than ``--timeout`` seconds, is
 counted as an error under its exception type (``TimeoutError`` for the timeout); latency
-statistics use the successful queries only. The per-stage averages come from each run's
-``timings`` and the stage with the largest average is named the main bottleneck.
+statistics use the successful queries only. The time per kind of call (each LLM prompt kind, and
+the searches) comes from each run's ``timings``; the largest one is named the main bottleneck.
 
 Writes ``reports/loadtest/report.md`` and ``reports/loadtest/report.json``. The report's "Optimization
 suggestions" section is written by hand after the run; a re-run keeps it.
@@ -162,9 +162,7 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
-    averages = stats.stage_averages(timings)
-    summary = stats.latency_summary(latencies)
-    mean = summary["mean"]
+    by_call = stats.call_breakdown(timings, counts)
     return {
         "queries": len(queries),
         "concurrency": concurrency,
@@ -173,14 +171,12 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
         "successes": len(latencies),
         "errors": len(failures),
         "throughput_qps": stats.throughput(len(latencies), duration),
-        "latency_s": summary,
+        "latency_s": stats.latency_summary(latencies),
         "latencies": latencies,
         "error_types": dict(Counter(f["error_type"] for f in failures)),
         "failures": failures,
-        "stage_averages_s": averages,
-        "stage_share_of_latency": {s: (v / mean if mean else 0.0) for s, v in averages.items()},
-        "bottleneck": stats.bottleneck(averages),
-        "llm_by_kind": stats.llm_breakdown(timings, counts),
+        "time_by_call": by_call,
+        "bottleneck": stats.bottleneck(by_call),
         "subtasks_per_query": sum(subtasks) / len(subtasks) if subtasks else None,
         "searches_per_query": (sum(c.get("retrieval", 0) for c in counts) / len(counts)) if counts else None,
     }
@@ -189,6 +185,15 @@ def run_load_test(queries: list[str], run_fn: RunFn, concurrency: int, timeout: 
 # ------------------------------------------------------------------- report
 def _seconds(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f} s"
+
+
+def _call_label(kind: str) -> str:
+    """``retrieval`` is the searches; every other kind is an LLM prompt kind."""
+    return "Retrieval (search)" if kind == "retrieval" else f"LLM: `{kind}`"
+
+
+def _share(seconds: float, mean_latency: float) -> str:
+    return f"{seconds / mean_latency:.0%}" if mean_latency else "n/a"
 
 
 def _kept_suggestions(path: Path) -> str:
@@ -252,35 +257,25 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
         ]
     else:
         lines.append("None.")
-    lines += ["", "## Time per stage", ""]
-    averages = result["stage_averages_s"]
-    if averages:
-        lines += ["| Stage | Average per query | Share of mean latency |", "|---|---|---|"]
+    lines += ["", "## Time per kind of call", ""]
+    by_call = result["time_by_call"]
+    mean = lat["mean"] or 0.0
+    if by_call:
         lines += [
-            f"| {stats.STAGE_LABELS[s]} | {averages[s]:.3f} s | {result['stage_share_of_latency'][s]:.0%} |"
-            for s in stats.STAGES
-        ]
-        lines += [
-            "",
-            "Decomposition and synthesis are node times and include the LLM calls made inside them; "
-            "LLM calls sums every LLM call of the run, so the shares overlap.",
-            "",
-        ]
-    by_kind = result.get("llm_by_kind") or {}
-    if by_kind:
-        mean = result["latency_s"]["mean"] or 0.0
-        lines += [
-            "## LLM calls by kind",
-            "",
-            "| Kind | Calls per query | Seconds per query | Seconds per call | Share of mean latency |",
+            "| Call | Calls per query | Seconds per query | Seconds per call | Share of mean latency |",
             "|---|---|---|---|---|",
         ]
         lines += [
-            f"| {kind} | {v['calls_per_query']:.1f} | {v['seconds_per_query']:.3f} s | "
-            f"{v['seconds_per_call']:.3f} s | {(v['seconds_per_query'] / mean if mean else 0):.0%} |"
-            for kind, v in by_kind.items()
+            f"| {_call_label(kind)} | {v['calls_per_query']:.1f} | {v['seconds_per_query']:.3f} s | "
+            f"{v['seconds_per_call']:.3f} s | {_share(v['seconds_per_query'], mean)} |"
+            for kind, v in by_call.items()
         ]
-        lines.append("")
+        lines += [
+            "",
+            "Sub-tasks are researched in parallel and their calls are added up here, so the shares can "
+            "exceed 100% in total.",
+            "",
+        ]
     if result.get("subtasks_per_query") is not None:
         lines += [
             f"Sub-tasks per query: {result['subtasks_per_query']:.2f}; "
@@ -290,8 +285,8 @@ def render_report(result: dict[str, Any], suggestions: str) -> str:
     neck = result["bottleneck"]
     if neck:
         lines.append(
-            f"Main bottleneck: **{stats.STAGE_LABELS[neck]}** ({averages[neck]:.3f} s per query, "
-            f"{result['stage_share_of_latency'][neck]:.0%} of the mean latency)."
+            f"Main bottleneck: **{_call_label(neck)}** ({by_call[neck]['seconds_per_query']:.3f} s per query, "
+            f"{_share(by_call[neck]['seconds_per_query'], mean)} of the mean latency)."
         )
     else:
         lines.append("Main bottleneck: none identified (no successful query was timed).")
@@ -361,9 +356,9 @@ def main(argv: list[str] | None = None, run_fn: RunFn | None = None) -> int:
         f"throughput {result['throughput_qps']:.2f} q/s"
     )
     print(f"Latency p50 {_seconds(lat['p50'])} | p95 {_seconds(lat['p95'])} | max {_seconds(lat['max'])}")
-    for stage, seconds in result["stage_averages_s"].items():
-        print(f"  {stats.STAGE_LABELS[stage]:<14} {seconds:.3f} s/query")
-    print(f"Bottleneck: {stats.STAGE_LABELS[neck] if neck else 'none'}")
+    for kind, cost in result["time_by_call"].items():
+        print(f"  {_call_label(kind):<24} {cost['seconds_per_query']:.3f} s/query")
+    print(f"Bottleneck: {_call_label(neck) if neck else 'none'}")
     print(f"Report written to {args.out} and {args.json}")
     return 0
 

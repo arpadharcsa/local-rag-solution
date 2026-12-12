@@ -1,4 +1,4 @@
-"""Streamlit chat page ``EPIC-002-ChatPage`` (USR-002-03): ``streamlit run packages/ui/src/govassist/ui/app.py``.
+"""Streamlit chat page: ``streamlit run packages/ui/src/govassist/ui/app.py``.
 
 One page in Streamlit's default design: a sidebar (LLM status, example questions) and a
 chat column. For each question the page consumes the backend's ``POST /ask/stream``
@@ -55,7 +55,7 @@ def _merge(acc: dict[str, Any], update: dict[str, Any]) -> None:
     for key, value in update.items():
         if key == "steps":
             acc.setdefault("steps", []).extend(value)
-        elif key in ("results", "attempts"):  # parallel branches each add their own entry
+        elif key == "results":  # parallel branches each add their own entry
             acc[key] = {**(acc.get(key) or {}), **value}
         else:
             acc[key] = value
@@ -101,11 +101,6 @@ def _status_label(turn: dict[str, Any]) -> tuple[str, StatusState]:
 # --------------------------------------------------------------------------- renderers
 def _render_compliance(params: dict[str, str], result: dict[str, Any]) -> None:
     with st.container(border=True):
-        if "error" in result:
-            parameter = result.get("parameter", "a parameter")
-            allowed = ", ".join(result.get("allowed_values") or [])
-            st.info(f"Compliance check skipped: could not determine {parameter}. Allowed: {allowed}.")
-            return
         st.markdown(f"**Compliance check: {result['status'].upper()}**")
         st.markdown(" ".join(f"`{key}: {value}`" for key, value in params.items()))
         rules = [

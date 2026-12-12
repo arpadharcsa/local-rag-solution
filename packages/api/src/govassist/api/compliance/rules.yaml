@@ -1,76 +1,80 @@
-# Governance rules for the compliance-check tool (USR-002-02).
+# Governance rules for the compliance check. Format and validation: rules.py.
 #
-# Each rule has:
-#   id             stable rule id, cited in results
-#   applies_when   field -> allowed values; the rule is evaluated only when every listed
-#                  field matches. An empty mapping ({}) means the rule always applies.
-#   violated_when  field -> values; an evaluated rule fails when every listed field matches.
-#   explanation    one sentence shown with the result
-#   source         the knowledge-base file (under data/kb/) the rule comes from
+# Each rule is an allow-list:
+#   id           stable rule id, cited in results
+#   when         field -> values; the rule applies only to workloads matching every listed
+#                field. An empty mapping ({}) means it applies to every workload.
+#   require      field -> allowed values; an applicable rule passes when every listed field
+#                has one of its values. Anything not listed fails (fail closed).
+#   explanation  one sentence shown with the result
+#   source       the knowledge-base file (under data/kb/) the rule comes from
 #
-# Fields: data_type (public | internal | customer_pii),
-#         hosting_region (eu-west | eu-central | us-east | ap-south),
-#         model_type (self_hosted | third_party_api),
-#         scenario (planned_solution | incident).
+# Fields and values: rules.py ALLOWED_VALUES (data_type, hosting_region, model_type, scenario).
 # Matchers are plain value lists; nothing in this file is executed.
 
 rules:
   - id: DR-01
-    applies_when: {data_type: [customer_pii]}
-    violated_when: {hosting_region: [us-east, ap-south]}
+    when: {data_type: [customer_pii]}
+    require: {hosting_region: [eu-west, eu-central]}
     explanation: Customer PII is hosted only in EU regions (eu-west, eu-central), never in a non-EU region.
     source: data-residency-policy.md
 
   - id: DR-02
-    applies_when: {data_type: [internal]}
-    violated_when: {hosting_region: [ap-south]}
+    when: {data_type: [internal]}
+    require: {hosting_region: [eu-west, eu-central, us-east]}
     explanation: Internal data may be hosted only in eu-west, eu-central or us-east.
     source: data-residency-policy.md
 
+  - id: DR-03
+    when: {data_type: [public]}
+    require: {hosting_region: [eu-west, eu-central, us-east, ap-south]}
+    explanation: Public data may be hosted in any approved region.
+    source: data-residency-policy.md
+
   - id: ADR-012
-    applies_when: {}
-    violated_when: {data_type: [customer_pii], hosting_region: [us-east, ap-south]}
+    when: {data_type: [customer_pii]}
+    require: {hosting_region: [eu-west, eu-central]}
     explanation: Workloads run in eu-west (eu-central secondary) by default; data that needs EU residency in a non-EU region requires an approved exception.
     source: adr-012-eu-hosting-default.md
 
   - id: AI-03
-    applies_when: {model_type: [third_party_api]}
-    violated_when: {data_type: [customer_pii]}
+    when: {model_type: [third_party_api]}
+    require: {data_type: [public, internal]}
     explanation: Customer data must not be sent to a third-party model API; use a self-hosted model in EU infrastructure.
     source: ai-governance-policy.md
 
   - id: AI-04
-    applies_when: {data_type: [customer_pii]}
-    violated_when: {hosting_region: [us-east, ap-south]}
+    when: {data_type: [customer_pii]}
+    require: {hosting_region: [eu-west, eu-central]}
     explanation: Prompt and completion logs that may contain personal data stay in EU regions.
     source: ai-governance-policy.md
 
   - id: ADR-007
-    applies_when: {model_type: [third_party_api]}
-    violated_when: {data_type: [internal, customer_pii]}
+    when: {model_type: [third_party_api]}
+    require: {data_type: [public]}
     explanation: Third-party model APIs may be used only for public or anonymised data; other workloads use self-hosted models.
     source: adr-007-self-hosted-models.md
 
   - id: SEC-02
-    applies_when: {data_type: [customer_pii]}
-    violated_when: {model_type: [third_party_api]}
+    when: {data_type: [customer_pii]}
+    require: {model_type: [self_hosted]}
     explanation: Customer data must not leave systems we control; calling an external AI provider with it requires a redesign to a self-hosted model.
     source: security-baseline-policy.md
 
   - id: VEN-01
-    applies_when: {model_type: [third_party_api], data_type: [customer_pii]}
-    violated_when: {hosting_region: [us-east, ap-south]}
+    when: {model_type: [third_party_api], data_type: [customer_pii]}
+    require: {hosting_region: [eu-west, eu-central]}
     explanation: An external AI provider that processes customer data is a third-party processor and must process it in EU-only locations.
     source: third-party-vendor-policy.md
 
   - id: IR-01
-    applies_when: {scenario: [incident], data_type: [customer_pii]}
-    violated_when: {hosting_region: [us-east, ap-south]}
+    when: {scenario: [incident], data_type: [customer_pii]}
+    require: {hosting_region: [eu-west, eu-central]}
     explanation: Customer data exposed in a non-EU region is a SEV1 incident; recovery moves the workload to an EU region.
     source: rb-data-exposure-incident.md
 
   - id: IR-02
-    applies_when: {scenario: [incident], data_type: [customer_pii]}
-    violated_when: {model_type: [third_party_api]}
+    when: {scenario: [incident], data_type: [customer_pii]}
+    require: {model_type: [self_hosted]}
     explanation: Customer data sent to an external AI provider is a SEV1 incident; stop the data flow and move to a self-hosted model.
     source: rb-data-exposure-incident.md

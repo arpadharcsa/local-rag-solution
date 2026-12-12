@@ -1,8 +1,9 @@
-"""Deterministic scores and metrics for the evaluation (USR-003-01).
+"""Deterministic scores and metrics for the evaluation.
 
 Answer score, in-scope questions: 0.5 x keyword fraction + 0.5 x source fraction, each in [0, 1]:
 
-* keyword fraction: expected keywords found in the answer, case-insensitive substring match;
+* keyword fraction: expected keywords found in the answer, case-insensitive substring match. A
+  correct answer in other words scores 0, so it is a lower bound on answer quality;
 * source fraction: expected KB file names present among the cited sources.
 
 Answer score, out-of-scope questions: 1 when the assistant abstained (cited nothing and
@@ -85,15 +86,11 @@ def out_of_scope_score(answer: str, cited_sources: Iterable[str]) -> float:
 def actual_verdict(compliance_result: dict[str, Any] | None) -> tuple[str, list[str]]:
     """``(status, failed rule ids)`` of a workflow state's ``compliance_result``.
 
-    status is ``pass`` | ``fail``, ``skipped`` when the check did not run, or ``error``
-    when the tool rejected its parameters.
+    status is ``pass`` | ``fail``, or ``skipped`` when the check did not run.
     """
-    result = compliance_result or {}
-    if not result:
+    if not compliance_result:
         return "skipped", []
-    if "error" in result:
-        return "error", []
-    return result["status"], [r["rule_id"] for r in result.get("results", []) if not r["passed"]]
+    return compliance_result["status"], [r["rule_id"] for r in compliance_result["results"] if not r["passed"]]
 
 
 def verdict_correct(

@@ -1,1 +1,1 @@
-"""Deterministic compliance check: ``from govassist.api.compliance.tool import check_compliance``."""
+"""Deterministic compliance check: :mod:`.rules` (the rules file) and :mod:`.tool` (the check, its tool)."""

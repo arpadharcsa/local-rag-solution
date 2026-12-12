@@ -27,12 +27,12 @@ def test_stream_restores_the_int_subtask_indices(monkeypatch):
     _serve(
         monkeypatch,
         lambda request: _ndjson(
-            {"type": "update", "node": "research_subtask", "data": {"results": {"1": result}, "attempts": {"1": 2}}},
+            {"type": "update", "node": "research_subtask", "data": {"results": {"1": result}}},
             {"type": "end"},
         ),
     )
     (event,) = list(client.stream("q"))
-    assert event == {"research_subtask": {"results": {1: result}, "attempts": {1: 2}}}
+    assert event == {"research_subtask": {"results": {1: result}}}
 
 
 def test_stream_error_line_raises_with_the_failed_node(monkeypatch):

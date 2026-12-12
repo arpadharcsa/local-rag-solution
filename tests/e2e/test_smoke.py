@@ -1,5 +1,5 @@
 """End-to-end smoke test: the sample KB index, the real RAG subgraph, the compliance tool
-and the main workflow in dummy mode (USR-002-01, USR-002-02/AC-4).
+and the main workflow with the test-double LLM.
 
 This is also the contract test for the state keys the UI, eval and load test read:
 ``steps``, ``sources``, ``timings`` and ``compliance_result``.
@@ -47,16 +47,14 @@ def test_demo_question_end_to_end(wf):
 def test_single_topic_question_end_to_end(wf):
     state = wf.run("Which region may we host customer data in?")
     assert len(state["subtasks"]) == 1
-    assert state["attempts"] == {0: 1}
-    assert state["compliance_result"] == {}
+    assert state["compliance_result"] is None
     assert any(s["source"] == "data-residency-policy.md" for s in state["sources"])
     assert "Could not answer" not in state["answer"]
 
 
-def test_off_topic_question_retries_once_then_states_the_gap(wf):
+def test_off_topic_question_states_the_gap(wf):
     question = "recipe for sourdough bread"
     state = wf.run(question)
     assert state["subtasks"] == [question]
-    assert state["attempts"] == {0: 2}
     assert state["sources"] == []
     assert "Could not answer" in state["answer"] and question in state["answer"]

@@ -16,7 +16,7 @@ operator should need to change them.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -56,10 +56,6 @@ class Settings(BaseSettings):
     llm_request_timeout: float = Field(default=120.0, ge=1.0, description="Seconds one Ollama completion may take.")
 
     # --- RAG grading --------------------------------------------------------
-    grade_mode: Literal["batch", "per_chunk"] = Field(
-        default="batch",
-        description="batch: one LLM call grades all retrieved chunks; per_chunk: one LLM call per chunk.",
-    )
     # Loose on purpose: the farthest relevant chunk in the evaluation set is at 0.62,
     # off-topic questions (football, Kubernetes) have no chunk closer than 0.79.
     grade_max_distance: float | None = Field(
@@ -77,16 +73,12 @@ class Settings(BaseSettings):
     # All on by default; they exist so benchmarks/eval/ablation.py can measure what each
     # agentic step contributes.
     decompose: bool = Field(default=True, description="Split the question into sub-tasks (off: one sub-task).")
-    extra_search: bool = Field(default=True, description="One broadened extra search for an empty sub-task.")
     rule_evidence: bool = Field(
         default=True, description="Retrieve the documents behind the evaluated compliance rules."
     )
     verify_answer: bool = Field(
         default=True, description="Check the answer against its sources, rewrite it once if not."
     )
-    # Off by default: llama3.2:3b rejected 8 of 9 calibration answers, correct abstentions
-    # included (README).
-    verify_judge: bool = Field(default=False, description="The LLM judge inside verify_answer.")
 
     @model_validator(mode="before")
     @classmethod
@@ -96,11 +88,6 @@ class Settings(BaseSettings):
             return data
         stripped = {key: value.strip() if isinstance(value, str) else value for key, value in data.items()}
         return {key: value for key, value in stripped.items() if value != ""}
-
-    @field_validator("grade_mode", mode="before")
-    @classmethod
-    def _lowercase_grade_mode(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
 
     @field_validator("grade_max_distance", mode="before")
     @classmethod
@@ -152,6 +139,7 @@ DOC_TYPE_BY_FOLDER = {
     "policies": "policy",
 }
 DEFAULT_DOC_TYPE = "policy"
+KB_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".pdf")  # one loader each in govassist.ingest.documents
 
 # Main workflow
 MAX_SUBTASKS = 4  # a question is split into at most this many research sub-tasks

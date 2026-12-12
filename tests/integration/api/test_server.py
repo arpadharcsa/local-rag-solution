@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from govassist.api import server, workflow
-from tests.support.helpers import DEMO_QUESTION
+from tests.support.helpers import DEMO_QUESTION, collect
 
 
 @pytest.fixture
@@ -47,11 +47,12 @@ def test_llm_reports_the_available_model(client):
 
 def test_llm_reports_503_with_the_reason_when_ollama_is_not_ready(client, monkeypatch):
     from govassist.api import llm
+    from govassist.api.llm import factory
 
     def unavailable(model, base_url):
         raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
 
-    monkeypatch.setattr(llm, "_connect", unavailable)
+    monkeypatch.setattr(factory, "connect", unavailable)
 
     response = client.get("/llm")
 
@@ -65,7 +66,7 @@ def test_llm_reports_503_with_the_reason_when_ollama_is_not_ready(client, monkey
 
 def test_stream_sends_every_workflow_update_then_end(client):
     events = _events(client, DEMO_QUESTION)
-    expected = [node for event in workflow.stream(DEMO_QUESTION) for node in event]
+    expected = [node for event in collect(workflow.stream(DEMO_QUESTION)) for node in event]
 
     assert events[-1] == {"type": "end"}
     updates = events[:-1]
@@ -83,24 +84,15 @@ def test_stream_sends_every_workflow_update_then_end(client):
     assert final["sources"] and all("label" in s for s in final["sources"])
 
 
-def test_stream_keeps_the_run_timings(client):
-    # The timing accumulator is a context variable: the run must stay in one thread.
-    events = _events(client, DEMO_QUESTION)
-    last = [e for e in events if e["type"] == "update"][-1]["data"]
-    assert last["timings"].get("retrieval", 0) > 0
-    assert last["call_counts"].get("retrieval", 0) >= 1
-
-
 def test_stream_subtask_indices_arrive_as_string_keys(client):
     research = [e for e in _events(client, DEMO_QUESTION) if e.get("node") == "research_subtask"]
     assert research
     for e in research:
         assert all(key.isdigit() for key in e["data"]["results"])
-        assert set(e["data"]["attempts"]) == set(e["data"]["results"])
 
 
 def test_stream_error_is_the_last_line_and_names_the_failed_node(client, monkeypatch):
-    def failing(question):
+    async def failing(question):
         yield {"decompose": {"subtasks": ["a"], "steps": [{"name": "decompose", "detail": "", "status": "done"}]}}
         raise workflow.NodeFailedError("extract_compliance_params", RuntimeError("Ollama went away"))
 
@@ -112,9 +104,9 @@ def test_stream_error_is_the_last_line_and_names_the_failed_node(client, monkeyp
 
 
 def test_a_failure_outside_any_node_is_reported_as_the_workflow(client, monkeypatch):
-    def failing(question):
+    async def failing(question):
         raise RuntimeError("recursion limit")
-        yield  # a generator, as workflow.stream is
+        yield  # an async generator, as workflow.stream is
 
     monkeypatch.setattr(workflow, "stream", failing)
     (event,) = _events(client, "anything")
@@ -141,6 +133,28 @@ def test_ask_returns_the_final_state(client):
     assert body["answer"] and body["sources"]
     assert body["compliance_result"]["status"] == "fail"
     assert [s["name"] for s in body["steps"]][0] == "decompose"
+
+
+def test_ask_answers_503_with_the_reason_while_ollama_is_not_ready(client, monkeypatch):
+    from govassist.api import llm
+
+    def unavailable():
+        raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
+
+    monkeypatch.setattr(workflow.nodes, "get_llm", unavailable)
+
+    response = client.post("/ask", json={"question": DEMO_QUESTION})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Ollama is unreachable at http://localhost:11434 (refused)."}
+
+
+def test_ask_answers_503_without_an_index(monkeypatch, tmp_path):
+    monkeypatch.setenv("GOVASSIST_CHROMA_DIR", str(tmp_path / "nothing"))
+    with TestClient(server.app) as c:
+        response = c.post("/ask", json={"question": DEMO_QUESTION})
+    assert response.status_code == 503
+    assert "python -m govassist.ingest" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("payload", [{}, {"question": ""}])

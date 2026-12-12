@@ -1,15 +1,14 @@
-"""Run the evaluation set through the main workflow and score each answer (USR-003-01).
+"""Run the evaluation set through the main workflow and score each answer.
 
 Usage (build the index first with ``python -m govassist.ingest``)::
 
     python -m benchmarks.eval.run_eval                  # writes reports/eval/results.md and results.csv
-    python -m benchmarks.eval.run_eval --judge          # also asks the LLM whether each answer is faithful
     python -m benchmarks.eval.run_eval --no-retrieval   # skip the retrieval-only (one node) evaluation
 
 Each question runs through ``govassist.api.workflow.run`` on its own. A question whose run
 raises, or that returns an empty answer, scores 0 with the error recorded, and the
 remaining questions are still evaluated. Scores and metrics are deterministic (see
-:mod:`benchmarks.eval.scoring`); the optional ``--judge`` column never changes them.
+:mod:`benchmarks.eval.scoring`).
 
 Besides the answer score the report has: compliance verdict accuracy (status and failed
 rules against the expected ones), abstention on out-of-scope questions and false
@@ -63,7 +62,6 @@ CSV_FIELDS = (
     "verdict_ok",
     "abstained",
     "verified",
-    "judge",
     "seconds",
     "cited_sources",
     "error",
@@ -121,27 +119,11 @@ def _validate_compliance(qid: str, item: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------- answer level
-def _judge_prompt(question: str, answer: str, state: dict[str, Any]) -> str:
-    """The workflow's own judge prompt over every chunk the run retrieved."""
-    from govassist.api.workflow import judge_prompt
-
-    results = state.get("results") or {}
-    docs = [d for i in sorted(results) for d in results[i].get("documents", [])]
-    return judge_prompt(question, answer, docs + list(state.get("rule_evidence") or []))
-
-
-def _judge(question: str, answer: str, state: dict[str, Any]) -> str:
-    """Optional LLM-as-judge: "yes" when the LLM finds the answer faithful to its sources."""
-    from govassist.api.llm import Verdict, get_llm
-
-    return get_llm().invoke_structured("judge", _judge_prompt(question, answer, state), Verdict).root
-
-
 def _yes_no(flag: bool) -> str:
     return "yes" if flag else "no"
 
 
-def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) -> dict[str, Any]:
+def evaluate_question(item: dict[str, Any], run_fn: RunFn) -> dict[str, Any]:
     """Run one evaluation item and score it; a failing run scores 0 with the error recorded."""
     out_of_scope = item["category"] == OUT_OF_SCOPE
     row: dict[str, Any] = {
@@ -154,7 +136,6 @@ def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) 
         "verdict_ok": "",
         "abstained": "",
         "verified": "",
-        "judge": "",
         "seconds": 0.0,
         "cited_sources": "",
         "error": "",
@@ -187,19 +168,14 @@ def evaluate_question(item: dict[str, Any], run_fn: RunFn, judge: bool = False) 
         row["score"] = out_of_scope_score(answer, files)
     else:
         row.update(score_answer(answer, files, item["expected_keywords"], item["expected_sources"]))
-    if judge:
-        try:
-            row["judge"] = _judge(item["question"], answer, state)
-        except Exception as exc:  # noqa: BLE001 - the optional judge never fails a row
-            row["judge"] = f"error: {type(exc).__name__}"
     return row
 
 
-def evaluate(items: list[dict[str, Any]], run_fn: RunFn, judge: bool = False) -> list[dict[str, Any]]:
+def evaluate(items: list[dict[str, Any]], run_fn: RunFn) -> list[dict[str, Any]]:
     """Evaluate every item in order, printing one progress line per question."""
     rows = []
     for item in items:
-        row = evaluate_question(item, run_fn, judge)
+        row = evaluate_question(item, run_fn)
         print(
             f"{row['id']}: {row['score']:.2f} ({row['seconds']:.1f} s)"
             f"{'  (' + row['error'] + ')' if row['error'] else ''}",
@@ -241,10 +217,11 @@ def summary_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "overall": overall(rows),
         "in_scope": (_mean([r["score"] for r in in_scope]), len(in_scope)),
+        "keywords": _mean([r["keyword_score"] for r in in_scope]),
+        "sources": _mean([r["source_score"] for r in in_scope]),
         "verdict": _count([r for r in rows if r["category"] == COMPLIANCE], "verdict_ok"),
         "oos_abstained": _count(oos, "abstained"),
         "false_abstentions": _count(in_scope, "abstained"),
-        "judge": _count(rows, "judge"),
         "verified": _count(rows, "verified"),
         "mean_seconds": _mean([r["seconds"] for r in rows]),
         "max_seconds": max((r["seconds"] for r in rows), default=0.0),
@@ -316,10 +293,9 @@ def _fmt(value: float | None) -> str:
     return "–" if value is None else f"{value:.2f}"
 
 
-def format_table(rows: list[dict[str, Any]], judge: bool = False) -> str:
+def format_table(rows: list[dict[str, Any]]) -> str:
     """The per-question results as a Markdown table."""
-    header = ["ID", "Category", "Keywords", "Sources", "Score", "Verdict", "Abstained"]
-    header += (["Judge"] if judge else []) + ["Seconds", "Error"]
+    header = ["ID", "Category", "Keywords", "Sources", "Score", "Verdict", "Abstained", "Seconds", "Error"]
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for r in rows:
         verdict = f"{r['verdict']} ({'ok' if r['verdict_ok'] == 'yes' else 'wrong'})" if r["verdict"] else ""
@@ -331,9 +307,9 @@ def format_table(rows: list[dict[str, Any]], judge: bool = False) -> str:
             f"{r['score']:.2f}",
             verdict,
             r["abstained"],
+            f"{r['seconds']:.1f}",
+            r["error"].replace("|", "/"),
         ]
-        cells += [r["judge"]] if judge else []
-        cells += [f"{r['seconds']:.1f}", r["error"].replace("|", "/")]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -343,7 +319,7 @@ def _ratio(pair: tuple[int, int]) -> str:
     return f"{hits}/{total}" if total else "n/a"
 
 
-def format_summary(rows: list[dict[str, Any]], judge: bool = False) -> str:
+def format_summary(rows: list[dict[str, Any]]) -> str:
     """The headline metrics as a Markdown table."""
     m = summary_metrics(rows)
     score, n_in = m["in_scope"]
@@ -351,23 +327,20 @@ def format_summary(rows: list[dict[str, Any]], judge: bool = False) -> str:
         "| Metric | Value |",
         "|---|---|",
         f"| Answer score, in-scope questions ({n_in}) | {score:.2f} |",
+        f"| Source score: expected files cited | {m['sources']:.2f} |",
+        "| Keyword score: expected terms found (a lower bound: a correct answer in other words scores 0)"
+        f" | {m['keywords']:.2f} |",
         f"| Compliance verdict correct (status and failed rules) | {_ratio(m['verdict'])} |",
         f"| Out-of-scope questions abstained | {_ratio(m['oos_abstained'])} |",
         f"| False abstentions on in-scope questions | {_ratio(m['false_abstentions'])} |",
         f"| Answers the workflow's own check found supported | {_ratio(m['verified'])} |",
-    ]
-    if judge:
-        lines.append(f"| LLM judge: answers faithful to their sources | {_ratio(m['judge'])} |")
-    lines += [
         f"| Mean seconds per question | {m['mean_seconds']:.2f} |",
         f"| Max seconds per question | {m['max_seconds']:.2f} |",
     ]
     return "\n".join(lines)
 
 
-def render_results(
-    rows: list[dict[str, Any]], model: str, judge: bool = False, retrieval: list[dict[str, Any]] | None = None
-) -> str:
+def render_results(rows: list[dict[str, Any]], model: str, retrieval: list[dict[str, Any]] | None = None) -> str:
     """The whole ``results.md`` report."""
     errors = sum(1 for r in rows if r["error"])
     by_category = ", ".join(f"{c} {m:.2f}" for c, m in _category_means(rows).items())
@@ -386,11 +359,11 @@ def render_results(
         "",
         "## Summary",
         "",
-        format_summary(rows, judge),
+        format_summary(rows),
         "",
         "## Per question",
         "",
-        format_table(rows, judge),
+        format_table(rows),
         "",
     ]
     if retrieval:
@@ -400,7 +373,7 @@ def render_results(
             "Each in-scope question as asked, without decomposition. *Search*: plain top-k vector"
             " search. *RAG subgraph*: search + relevance grading + up to 2 query rewrites; its output"
             " is what the workflow cites. *Workflow recall*: the expected files the full workflow"
-            " cited (decomposition, extra searches). Recall and precision are over expected KB files;"
+            " cited (decomposition, rule evidence). Recall and precision are over expected KB files;"
             " precision is a lower bound, since files outside the expected set may be relevant too.",
             "",
             format_retrieval(retrieval, rows),
@@ -414,11 +387,10 @@ def write_results(
     md_path: Path,
     csv_path: Path,
     model: str,
-    judge: bool,
     retrieval: list[dict[str, Any]] | None = None,
 ) -> None:
     """Write the Markdown report and the CSV of per-question rows."""
-    Path(md_path).write_text(render_results(rows, model, judge, retrieval), encoding="utf-8")
+    Path(md_path).write_text(render_results(rows, model, retrieval), encoding="utf-8")
     with Path(csv_path).open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         writer.writeheader()
@@ -464,7 +436,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="evaluation set (YAML)")
     parser.add_argument("--out", type=Path, default=RESULTS_MD, help="Markdown results file")
     parser.add_argument("--csv", type=Path, default=RESULTS_CSV, help="CSV results file")
-    parser.add_argument("--judge", action="store_true", help="add an LLM-as-judge faithfulness column")
     parser.add_argument("--no-retrieval", action="store_true", help="skip the retrieval-only evaluation")
     return parser.parse_args(argv)
 
@@ -486,13 +457,13 @@ def main(
     if run_fn is None:  # the real workflow: pay the cold start before the first timed question
         _warm_up()
         run_fn, search_fn, rag_fn = _workflow_run, search_fn or _search, rag_fn or _rag
-    rows = evaluate(items, run_fn, judge=args.judge)
+    rows = evaluate(items, run_fn)
     retrieval = None
     if not args.no_retrieval and search_fn is not None and rag_fn is not None:
         retrieval = evaluate_retrieval(items, search_fn, rag_fn)
-    write_results(rows, args.out, args.csv, model, args.judge, retrieval)
+    write_results(rows, args.out, args.csv, model, retrieval)
     print()
-    print(format_summary(rows, args.judge))
+    print(format_summary(rows))
     if retrieval:
         print()
         print(format_retrieval(retrieval, rows))

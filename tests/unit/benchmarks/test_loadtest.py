@@ -1,4 +1,4 @@
-"""USR-003-02: the load test's statistics, CLI checks, failure handling and report.
+"""The load test's statistics, CLI checks, failure handling and report.
 
 ``workflow.run`` is replaced by fakes (QA strategy: test the maths and the timeout with
 a fake, not with real threads over the real workflow).
@@ -49,29 +49,23 @@ def test_latency_summary_and_throughput():
     assert stats.throughput(5, 0.0) == 0.0
 
 
-def test_stage_breakdown_maps_workflow_timings_to_the_four_stages():
-    timings = {
-        "decompose": 1.0,
-        "retrieval": 0.2,
-        "llm.decompose": 0.5,
-        "llm.answer": 6.0,
-        "llm.grade": 0.5,
-        "synthesize_answer": 1.0,
-        "research_subtask": 0.4,
-    }
-    assert stats.stage_breakdown(timings) == {
-        "decomposition": 1.0,
-        "retrieval": 0.2,
-        "llm_calls": 7.0,
-        "synthesis": 1.0,
-    }
+def test_call_breakdown_averages_calls_and_seconds_per_kind():
+    timings = [
+        {"llm.grade": 4.0, "llm.answer": 6.0, "retrieval": 0.2, "synthesize_answer": 6.1},
+        {"llm.grade": 2.0, "llm.answer": 8.0},
+    ]
+    counts = [{"llm.grade": 8, "llm.answer": 1, "retrieval": 2}, {"llm.grade": 4, "llm.answer": 1}]
+    out = stats.call_breakdown(timings, counts)
+    assert list(out) == ["answer", "grade", "retrieval"]  # most time first; node times are not calls
+    assert out["answer"] == pytest.approx({"calls_per_query": 1.0, "seconds_per_query": 7.0, "seconds_per_call": 7.0})
+    assert out["grade"] == pytest.approx({"calls_per_query": 6.0, "seconds_per_query": 3.0, "seconds_per_call": 0.5})
+    assert out["retrieval"]["seconds_per_query"] == pytest.approx(0.1)
+    assert stats.call_breakdown([], []) == {}
 
 
-def test_stage_averages_and_bottleneck():
-    runs = [TIMINGS, {"decompose": 3.0, "retrieval": 0.4, "llm.answer": 8.0, "synthesize_answer": 1.0}]
-    averages = stats.stage_averages(runs)
-    assert averages == pytest.approx({"decomposition": 2.0, "retrieval": 0.3, "llm_calls": 7.0, "synthesis": 1.0})
-    assert stats.bottleneck(averages) == "llm_calls"
+def test_the_bottleneck_is_the_call_with_the_most_time():
+    breakdown = stats.call_breakdown([{"llm.answer": 6.0, "llm.decompose": 1.0, "retrieval": 0.2}], [{}])
+    assert stats.bottleneck(breakdown) == "answer"
     assert stats.bottleneck({}) is None
 
 
@@ -104,7 +98,7 @@ def test_sampling_draws_with_replacement_from_the_questions():
     assert sample == loadtest.sample_queries(["a", "b", "c"], 50, seed=1)
 
 
-# ------------------------------------------------------- AC-1: latency metrics
+# ------------------------------------------------------- latency metrics
 def test_main_sends_the_requested_queries_and_reports_the_metrics(tmp_path, capsys):
     calls = []
     lock = threading.Lock()
@@ -135,20 +129,19 @@ def test_main_sends_the_requested_queries_and_reports_the_metrics(tmp_path, caps
     assert "p95" in out and "Bottleneck" in out
 
 
-# ------------------------------------------- AC-2: stage averages and bottleneck
-def test_report_shows_stage_averages_and_names_the_bottleneck(tmp_path):
+# ------------------------------------------- time per kind of call and bottleneck
+def test_report_shows_the_time_per_call_and_names_the_bottleneck(tmp_path):
     md, js = tmp_path / "report.md", tmp_path / "report.json"
     loadtest.main(["--queries", "50", "--concurrency", "4", "--out", str(md), "--json", str(js)], run_fn=_ok)
 
     report = json.loads(js.read_text(encoding="utf-8"))
-    assert report["stage_averages_s"] == pytest.approx(
-        {"decomposition": 1.0, "retrieval": 0.2, "llm_calls": 6.0, "synthesis": 1.0}
+    assert {kind: cost["seconds_per_query"] for kind, cost in report["time_by_call"].items()} == pytest.approx(
+        {"answer": 6.0, "retrieval": 0.2}
     )
-    assert report["bottleneck"] == "llm_calls"
+    assert report["bottleneck"] == "answer"
     text = md.read_text(encoding="utf-8")
-    for stage in ("Decomposition", "Retrieval", "LLM calls", "Synthesis"):
-        assert stage in text
-    assert re.search(r"Main bottleneck: \*\*LLM calls\*\*", text)
+    assert "LLM: `answer`" in text and "Retrieval (search)" in text
+    assert "Main bottleneck: **LLM: `answer`** (6.000 s per query" in text
 
 
 def test_hand_written_suggestions_survive_a_rerun(tmp_path):
@@ -167,7 +160,7 @@ def test_hand_written_suggestions_survive_a_rerun(tmp_path):
     assert mine in md.read_text(encoding="utf-8")
 
 
-# ------------------------------------- AC-3: failures counted, stats from successes
+# ------------------------------------- failures counted, stats from successes
 def test_failures_and_timeouts_are_counted_and_excluded_from_latency(tmp_path):
     counter = {"n": 0}
     lock = threading.Lock()
@@ -219,7 +212,7 @@ def test_failures_are_listed_in_the_report(tmp_path):
 # ------------------------------------------------------------ committed report
 def test_committed_report_names_a_bottleneck_and_one_or_two_suggestions():
     text = loadtest.REPORT_MD.read_text(encoding="utf-8")
-    assert re.search(r"Main bottleneck: \*\*(Decomposition|Retrieval|LLM calls|Synthesis)\*\*", text)
+    assert re.search(r"Main bottleneck: \*\*(LLM: `\w+`|Retrieval \(search\))\*\*", text)
     assert "LLM model:" in text
     start = text.index(loadtest.SUGGESTIONS_START) + len(loadtest.SUGGESTIONS_START)
     block = text[start : text.index(loadtest.SUGGESTIONS_END)]
@@ -249,18 +242,8 @@ def test_injected_run_fn_is_not_warmed_up(tmp_path, monkeypatch):
     assert "Warm-up" not in md.read_text(encoding="utf-8")
 
 
-# ------------------------------------------- LLM calls by kind (bottleneck depth)
-def test_llm_breakdown_averages_calls_and_seconds_per_kind():
-    timings = [{"llm.grade": 4.0, "llm.answer": 6.0, "retrieval": 0.1}, {"llm.grade": 2.0, "llm.answer": 8.0}]
-    counts = [{"llm.grade": 8, "llm.answer": 1, "retrieval": 2}, {"llm.grade": 4, "llm.answer": 1}]
-    out = stats.llm_breakdown(timings, counts)
-    assert list(out) == ["answer", "grade"]  # most time first
-    assert out["answer"] == pytest.approx({"calls_per_query": 1.0, "seconds_per_query": 7.0, "seconds_per_call": 7.0})
-    assert out["grade"] == pytest.approx({"calls_per_query": 6.0, "seconds_per_query": 3.0, "seconds_per_call": 0.5})
-    assert stats.llm_breakdown([], []) == {}
-
-
-def test_report_lists_llm_calls_by_kind_and_subtasks_per_query(tmp_path):
+# ------------------------------------------- calls and sub-tasks per query
+def test_report_lists_the_calls_and_subtasks_per_query(tmp_path):
     def run(question):
         return {
             "answer": "ok",
@@ -272,8 +255,8 @@ def test_report_lists_llm_calls_by_kind_and_subtasks_per_query(tmp_path):
     md, js = tmp_path / "report.md", tmp_path / "report.json"
     loadtest.main(["--queries", "50", "--out", str(md), "--json", str(js)], run_fn=run)
     text = md.read_text(encoding="utf-8")
-    assert "## LLM calls by kind" in text
-    assert "| answer | 1.0 | 6.000 s | 6.000 s |" in text
+    assert "## Time per kind of call" in text
+    assert "| LLM: `answer` | 1.0 | 6.000 s | 6.000 s |" in text
     assert "Sub-tasks per query: 2.00; searches per query: 3.00." in text
     assert "| p99 latency |" in text
-    assert json.loads(js.read_text(encoding="utf-8"))["llm_by_kind"]["answer"]["calls_per_query"] == 1.0
+    assert json.loads(js.read_text(encoding="utf-8"))["time_by_call"]["answer"]["calls_per_query"] == 1.0

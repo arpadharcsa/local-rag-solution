@@ -11,7 +11,6 @@ from govassist.core.config import ConfigError
     [
         ("GOVASSIST_GRADE_MAX_DISTANCE", "abc"),
         ("GOVASSIST_GRADE_MAX_DISTANCE", "3"),
-        ("GOVASSIST_GRADE_MODE", "perchunk"),
         ("GOVASSIST_MAX_REWRITES", "9"),
         ("GOVASSIST_MAX_REWRITES", "1.5"),
         ("GOVASSIST_LLM_REQUEST_TIMEOUT", "soon"),
@@ -28,8 +27,7 @@ def test_an_unusable_value_raises_a_config_error_naming_the_variable(monkeypatch
 @pytest.mark.parametrize(
     "name, raw, field, expected",
     [
-        ("GOVASSIST_GRADE_MODE", " Per_Chunk ", "grade_mode", "per_chunk"),
-        ("GOVASSIST_MAX_REWRITES", "0", "max_rewrites", 0),
+        ("GOVASSIST_MAX_REWRITES", " 0 ", "max_rewrites", 0),
         ("GOVASSIST_LLM_REQUEST_TIMEOUT", "30", "llm_request_timeout", 30.0),
         ("GOVASSIST_OLLAMA_BASE_URL", "http://ollama:11434/", "ollama_base_url", "http://ollama:11434"),
     ],
@@ -43,7 +41,6 @@ def test_a_valid_value_is_read(monkeypatch, name, raw, field, expected):
 @pytest.mark.parametrize(
     "name, field, expected",
     [
-        ("GOVASSIST_GRADE_MODE", "grade_mode", "batch"),
         ("GOVASSIST_MAX_REWRITES", "max_rewrites", 2),
         ("GOVASSIST_LLM_REQUEST_TIMEOUT", "llm_request_timeout", 120.0),
         ("GOVASSIST_LLM_MODEL", "llm_model", "llama3.2:3b"),
@@ -61,14 +58,10 @@ def test_a_blank_value_reads_as_the_default(monkeypatch):
     assert config.get_settings().max_rewrites == 2
 
 
-def test_switches_default_on_and_verify_judge_defaults_off(monkeypatch):
-    for name in ("GOVASSIST_DECOMPOSE", "GOVASSIST_VERIFY_JUDGE"):
-        monkeypatch.delenv(name, raising=False)
+def test_switches_default_on(monkeypatch):
+    monkeypatch.delenv("GOVASSIST_DECOMPOSE", raising=False)
 
-    settings = config.get_settings()
-
-    assert settings.decompose is True
-    assert settings.verify_judge is False
+    assert config.get_settings().decompose is True
 
 
 @pytest.mark.parametrize("raw", ["0", "false", "OFF", " no "])
@@ -99,11 +92,11 @@ def test_grade_max_distance_setting(monkeypatch, raw, expected):
 
 def test_a_value_in_the_dotenv_file_is_read(monkeypatch, tmp_path):
     dotenv = tmp_path / ".env"
-    dotenv.write_text("GOVASSIST_GRADE_MODE=per_chunk\nOLLAMA_NUM_PARALLEL=4\n")
+    dotenv.write_text("GOVASSIST_MAX_REWRITES=1\nOLLAMA_NUM_PARALLEL=4\n")
     monkeypatch.setitem(config.Settings.model_config, "env_file", dotenv)
-    monkeypatch.delenv("GOVASSIST_GRADE_MODE", raising=False)
+    monkeypatch.delenv("GOVASSIST_MAX_REWRITES", raising=False)
 
-    assert config.get_settings().grade_mode == "per_chunk"
+    assert config.get_settings().max_rewrites == 1
 
 
 def test_an_environment_variable_wins_over_the_dotenv_file(monkeypatch, tmp_path):

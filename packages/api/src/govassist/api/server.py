@@ -9,13 +9,14 @@ Endpoints
 ``GET  /llm``         the LLM in use: ``{"available": true, "model"}``; 503 with
                       ``{"available": false, "model", "error"}`` while Ollama is unreachable or
                       the model is not pulled (probed again on every call until it is ready).
-``POST /ask``         ``{"question"}`` -> the final workflow state (:func:`workflow.run`).
+``POST /ask``         ``{"question"}`` -> the final workflow state (:func:`workflow.run`); 503 with
+                      ``{"detail"}`` while Ollama is not ready or the index is not built.
 ``POST /ask/stream``  ``{"question"}`` -> NDJSON, one JSON object per line:
 
     ``{"type": "update", "node": <name>, "data": {<state keys the node changed>}}``
         one per node run, exactly ``workflow.stream()``'s events (see the state contract in
-        :mod:`govassist.api.workflow`). JSON object keys are strings, so the int sub-task
-        indices of ``results`` and ``attempts`` arrive as ``"0"``, ``"1"``, ...
+        :class:`govassist.api.state.WorkflowState`). JSON object keys are strings, so the int sub-task
+        indices of ``results`` arrive as ``"0"``, ``"1"``, ...
     ``{"type": "error", "message": "<Type>: <text>", "failed_node": <name>}``
         the workflow raised; ``failed_node`` is the node that raised (``workflow`` when the
         failure happened outside any node). Last line.
@@ -30,13 +31,11 @@ from __future__ import annotations
 
 import json
 import logging
-import queue
-import threading
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -44,6 +43,7 @@ from pydantic import BaseModel, Field
 from govassist.core import config, store
 
 from . import llm, workflow
+from .compliance.rules import load_rules
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +57,10 @@ class AskRequest(BaseModel):
 
 
 # ------------------------------------------------------------------------- events
-def stream_events(question: str) -> Iterator[dict[str, Any]]:
+async def stream_events(question: str) -> AsyncIterator[dict[str, Any]]:
     """The ``/ask/stream`` events for one question (see the module docstring)."""
     try:
-        for event in workflow.stream(question):
+        async for event in workflow.stream(question):
             for node, update in event.items():
                 yield {"type": "update", "node": node, "data": jsonable_encoder(update or {})}
     except Exception as exc:  # every failure becomes an error event
@@ -76,39 +76,16 @@ def _error_event(exc: Exception) -> dict[str, Any]:
     return {"type": "error", "message": f"{type(exc).__name__}: {exc}", "failed_node": OUTSIDE_ANY_NODE}
 
 
-_DONE = object()
-
-
-def _in_one_thread(produce: Callable[[], Iterator[Any]]) -> Iterator[Any]:
-    """Run the generator ``produce()`` to the end in one worker thread; yield what it yields.
-
-    Starlette advances a sync streaming body one item at a time on arbitrary pool threads,
-    each in its own copy of the context. The workflow's timing accumulator is a context
-    variable set and reset inside ``workflow.stream()``, so the whole run must stay in one
-    thread and one context.
-    """
-    items: queue.Queue[Any] = queue.Queue()
-
-    def worker() -> None:
-        try:
-            for item in produce():
-                items.put(item)
-        finally:
-            items.put(_DONE)
-
-    threading.Thread(target=worker, name="ask-stream", daemon=True).start()
-    while (item := items.get()) is not _DONE:
-        yield item
-
-
 # ---------------------------------------------------------------------------- app
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Log the settings in effect, then warm up the embedding model and the index before the first request.
+    """Log the settings in effect, load the compliance rules, then warm up the embedding model and the index.
 
-    Invalid settings raise :class:`config.ConfigError` here, so the API does not start with them.
+    Invalid settings raise :class:`config.ConfigError` and a malformed rules file
+    :class:`~govassist.api.compliance.rules.RulesFileError` here, so the API does not start with them.
     """
     logger.info("Settings: %s", config.get_settings().model_dump_json())
+    logger.info("Compliance rules: %d loaded", len(load_rules()))
     try:
         logger.info("Warm-up done in %.2f s", store.warm_up())
     except Exception as exc:  # noqa: BLE001 - a failed warm-up only means a slower first query
@@ -140,12 +117,15 @@ def llm_status() -> JSONResponse:
 
 @app.post("/ask")
 def ask(request: AskRequest) -> dict[str, Any]:
-    """Run the workflow and return its final state."""
-    return jsonable_encoder(workflow.run(request.question))
+    """Run the workflow and return its final state, or 503 with the reason it cannot run yet."""
+    try:
+        return jsonable_encoder(workflow.run(request.question))
+    except (llm.LLMUnavailableError, store.IndexNotBuiltError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/ask/stream")
-def ask_stream(request: AskRequest) -> StreamingResponse:
+async def ask_stream(request: AskRequest) -> StreamingResponse:
     """Run the workflow and stream its updates as NDJSON (see the module docstring)."""
-    lines = (json.dumps(event) + "\n" for event in _in_one_thread(lambda: stream_events(request.question)))
+    lines = (json.dumps(event) + "\n" async for event in stream_events(request.question))
     return StreamingResponse(lines, media_type="application/x-ndjson")

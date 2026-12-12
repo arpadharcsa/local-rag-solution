@@ -16,7 +16,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # A node can wait on one LLM completion (GOVASSIST_LLM_REQUEST_TIMEOUT, default 120 s) and retries:
 # no read timeout between two stream lines, a short one to connect.
 TIMEOUT = httpx.Timeout(10.0, read=None)
-_INT_KEYED = ("results", "attempts")  # sub-task index -> value; JSON made the keys strings
 
 
 class ApiError(RuntimeError):
@@ -71,9 +70,9 @@ def llm_status() -> dict[str, Any] | None:
 
 
 def _decode(data: dict[str, Any]) -> dict[str, Any]:
-    for key in _INT_KEYED:
-        if isinstance(data.get(key), dict):
-            data[key] = {int(k): v for k, v in data[key].items()}
+    # ``results`` maps sub-task index -> result; JSON made the keys strings
+    if isinstance(data.get("results"), dict):
+        data["results"] = {int(k): v for k, v in data["results"].items()}
     return data
 
 

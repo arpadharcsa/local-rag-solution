@@ -2,9 +2,9 @@
 
 Stages are free-form strings. Conventions used across the code base:
 
-* ``retrieval``          one RAG ``retrieve`` call
+* ``retrieval``          one ``search_knowledge_base`` call (wrapped with ``timed``)
 * ``llm.<prompt_kind>``  one LLM call (``llm.grade``, ``llm.decompose`` ...)
-* ``<node name>``        a main-workflow node wrapped with ``timed``
+* ``<node name>``        one run of a main-workflow node (recorded by ``workflow_node``)
 
 A run installs its own :class:`TimingAccumulator` with :func:`use_accumulator`; code
 that records while none is installed writes to a process-wide default one. The

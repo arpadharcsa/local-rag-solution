@@ -23,7 +23,6 @@ _RAG_STEP_LABELS = {"retrieve": "Retrieve", "grade_documents": "Grade", "rewrite
 # (node, status) -> (label, detail or None to keep the step's own detail)
 _RELABELLED = {
     ("extract_compliance_params", "skipped"): ("Compliance check skipped", "parameters not determinable"),
-    ("check_completeness", "retry"): ("Searching again", None),
     ("verify_answer", "retry"): ("Answer not supported: rewriting", None),
 }
 
@@ -76,8 +75,6 @@ def _describe_research(row: TimelineRow, update: dict[str, Any]) -> None:
     else:
         found = _plural(len(result["documents"]), "chunk")
     row["detail"] = f"{found}, {_plural(result['rewrites_used'], 'rewrite')}"
-    if update["attempts"][i] > 1:
-        row["detail"] += " (extra search)"
     rag_steps = result.get("rag_steps") or []
     rag_lines = [f"{_RAG_STEP_LABELS.get(step['name'], step['name'])}: {step['detail']}" for step in rag_steps]
     row["nested"] = [result["subtask"], *rag_lines]

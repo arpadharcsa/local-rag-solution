@@ -10,10 +10,10 @@ prompt kind:
 * ``rewrite``: the query plus the first governance keyword it lacks.
 * ``decompose``: one sub-task per topic (ADRs, policies, runbooks) when the question names
   two or more, else the question itself.
-* ``extract_params``: keyword rules for data type, region and model type (``null`` otherwise).
+* ``extract_params``: keyword rules for data type, region and model type, and ``incident`` when
+  data was exposed, leaked or breached (``null`` otherwise).
 * ``answer``: echoes the lines that start with ``- `` / ``* `` (retrieved chunk bullets) and
   the lines that start with ``Compliance`` or ``Unanswered`` / ``Could not answer``.
-* ``judge``: ``yes`` when every file the answer cites is among the sources.
 """
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ import json
 import re
 from collections.abc import Callable
 
-from govassist.api.llm import BaseLLM, Model, PromptKind
+from govassist.api.llm import BaseLLM, Model
+from govassist.api.prompts import PromptKind
 from govassist.core import config
 
 # Tuned on the sample KB with all-MiniLM-L6-v2: a chunk this close to the question is relevant.
 DUMMY_RELEVANCE_MAX_DISTANCE = "0.60"
 
-_MD_FILE = re.compile(r"[\w.-]+\.md\b")
 _REWRITE_KEYWORDS = ("policy", "architecture decision", "runbook", "governance")
 _ANSWER_LINE_PREFIXES = ("- ", "* ", "Compliance", "Unanswered", "Could not answer")
 _ANSWER_LINE_MAX_CHARS = 300
@@ -55,7 +55,6 @@ class DummyLLM(BaseLLM):
             "decompose": self._decompose,
             "extract_params": self._extract_params,
             "answer": self._answer,
-            "judge": self._judge,
         }
         answer = handlers[prompt_kind](prompt)
         return str(answer) if prompt_kind in _TEXT_KINDS else json.dumps(answer)
@@ -120,13 +119,9 @@ class DummyLLM(BaseLLM):
         elif re.search(r"third[- ]party|external (?:llm|model|api)|hosted api|\bopenai\b", text):
             model = "third_party_api"
 
-        return {"data_type": data_type, "hosting_region": region, "model_type": model}
+        scenario = "incident" if re.search(r"\b(?:exposed|leaked|breach(?:ed)?|compromised)\b", text) else None
 
-    @staticmethod
-    def _judge(prompt: str) -> str:
-        sources, _, answer = prompt.partition("\nAnswer:")
-        cited = set(_MD_FILE.findall(answer))
-        return "yes" if answer.strip() and cited <= set(_MD_FILE.findall(sources)) else "no"
+        return {"data_type": data_type, "hosting_region": region, "model_type": model, "scenario": scenario}
 
     @staticmethod
     def _answer(prompt: str) -> str:

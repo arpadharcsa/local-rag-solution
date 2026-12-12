@@ -1,24 +1,9 @@
-"""Latency statistics and the per-stage breakdown of the load test (USR-003-02)."""
+"""Latency statistics and the time per kind of call of the load test."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable
-
-# Report stages, built from the workflow's ``timings`` (stage -> seconds of one run):
-#   decomposition  the ``decompose`` node
-#   retrieval      the RAG searches (``retrieval``)
-#   llm_calls      every LLM call (``llm.<prompt_kind>``), whichever node made it
-#   synthesis      the ``synthesize_answer`` node
-# The node stages include the LLM calls made inside them, so the stages overlap and their
-# shares of a query's latency need not add up to 100 %.
-STAGES = ("decomposition", "retrieval", "llm_calls", "synthesis")
-STAGE_LABELS = {
-    "decomposition": "Decomposition",
-    "retrieval": "Retrieval",
-    "llm_calls": "LLM calls",
-    "synthesis": "Synthesis",
-}
 
 
 def percentile(values: Iterable[float], p: float) -> float | None:
@@ -48,48 +33,31 @@ def throughput(completed: int, seconds: float) -> float:
     return completed / seconds if seconds > 0 else 0.0
 
 
-def stage_breakdown(timings: dict[str, float]) -> dict[str, float]:
-    """One run's ``timings`` mapped to the four report stages."""
-    return {
-        "decomposition": float(timings.get("decompose", 0.0)),
-        "retrieval": float(timings.get("retrieval", 0.0)),
-        "llm_calls": float(sum(v for k, v in timings.items() if k.startswith("llm."))),
-        "synthesis": float(timings.get("synthesize_answer", 0.0)),
-    }
+def call_breakdown(timings: list[dict[str, float]], counts: list[dict[str, int]]) -> dict[str, dict[str, float]]:
+    """Per kind of call, averaged over runs: calls per query, seconds per query, seconds per call.
 
-
-def stage_averages(runs: list[dict[str, float]]) -> dict[str, float]:
-    """Average seconds per stage over the given runs' ``timings``; ``{}`` for no runs."""
-    if not runs:
-        return {}
-    breakdowns = [stage_breakdown(t) for t in runs]
-    return {s: sum(b[s] for b in breakdowns) / len(breakdowns) for s in STAGES}
-
-
-def bottleneck(averages: dict[str, float]) -> str | None:
-    """The stage with the largest average time, or None when nothing was measured."""
-    if not averages or not any(averages.values()):
-        return None
-    return max(averages, key=lambda s: averages[s])
-
-
-def llm_breakdown(timings: list[dict[str, float]], counts: list[dict[str, int]]) -> dict[str, dict[str, float]]:
-    """Per LLM call kind, averaged over runs: calls per query, seconds per query, seconds per call.
-
-    ``timings`` and ``counts`` are the runs' ``timings`` and ``call_counts``; kinds are the
-    ``llm.<prompt_kind>`` stages, returned without the prefix, most time first.
+    ``timings`` and ``counts`` are the runs' ``timings`` and ``call_counts``. The kinds are each
+    LLM prompt kind (``llm.<prompt_kind>``, returned without the prefix) and ``retrieval`` (the
+    searches): no call contains another, so the largest one is the bottleneck. Most time first.
     """
     if not timings:
         return {}
-    kinds = sorted({k for t in timings for k in t if k.startswith("llm.")})
+    stages = sorted({stage for t in timings for stage in t if stage.startswith("llm.") or stage == "retrieval"})
     n = len(timings)
     out = {}
-    for kind in kinds:
-        seconds = sum(t.get(kind, 0.0) for t in timings)
-        calls = sum(c.get(kind, 0) for c in counts)
-        out[kind.removeprefix("llm.")] = {
+    for stage in stages:
+        seconds = sum(t.get(stage, 0.0) for t in timings)
+        calls = sum(c.get(stage, 0) for c in counts)
+        out[stage.removeprefix("llm.")] = {
             "calls_per_query": calls / n,
             "seconds_per_query": seconds / n,
             "seconds_per_call": seconds / calls if calls else 0.0,
         }
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["seconds_per_query"]))
+
+
+def bottleneck(breakdown: dict[str, dict[str, float]]) -> str | None:
+    """The kind of call with the most seconds per query, or None when nothing was measured."""
+    if not breakdown:
+        return None
+    return max(breakdown, key=lambda kind: breakdown[kind]["seconds_per_query"])

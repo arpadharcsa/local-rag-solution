@@ -1,4 +1,4 @@
-"""USR-001-01: Markdown cleaning and front matter (govassist.ingest.markdown)."""
+"""Markdown cleaning and front matter (govassist.ingest.markdown)."""
 
 from govassist.ingest import markdown
 

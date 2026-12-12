@@ -1,17 +1,19 @@
-"""State schema of the main workflow (see :mod:`govassist.api.workflow` for the contract)."""
+"""State schema of the main workflow (the contract is :class:`WorkflowState`)."""
 
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Any, TypedDict, TypeVar
+from typing import Annotated, Literal, NotRequired, TypedDict, TypeVar
 
 from govassist.core.store import RetrievedChunk
 
+from .compliance.tool import ComplianceResult
 from .rag.state import RagStep
 
 K = TypeVar("K")
 V = TypeVar("V")
-Number = TypeVar("Number", int, float)
+
+StepStatus = Literal["done", "retry", "failed", "skipped"]
 
 
 class StepRecord(TypedDict):
@@ -19,7 +21,7 @@ class StepRecord(TypedDict):
 
     name: str  # the node that produced it
     detail: str  # one human-readable line
-    status: str  # done | retry | failed | skipped
+    status: StepStatus
     duration: float  # seconds the node took
 
 
@@ -36,7 +38,6 @@ class SubtaskResult(TypedDict):
     """The latest RAG subgraph result for one sub-task."""
 
     subtask: str
-    query: str  # the question sent to the RAG subgraph (broadened on a retry)
     documents: list[RetrievedChunk]
     rewrites_used: int
     no_relevant_sources: bool
@@ -49,21 +50,19 @@ class RuleEvidence(RetrievedChunk):
     rule_ids: list[str]  # the evaluated rules that cite this document
 
 
+class Verification(TypedDict):
+    """The result of ``verify_answer``; only ``checked`` is set when the check did not run."""
+
+    checked: bool
+    # The answer names a source (file or title) when there are any, and cites only files a search returned.
+    faithful: NotRequired[bool]
+    unsupported_citations: NotRequired[list[str]]  # cited files that no search returned
+    drafts: NotRequired[int]  # answers written so far
+
+
 def merge_dicts(left: dict[K, V] | None, right: dict[K, V] | None) -> dict[K, V]:
     """Reducer: parallel research branches each add their own sub-task's entry."""
     return {**(left or {}), **(right or {})}
-
-
-def merge_totals(left: dict[str, Number] | None, right: dict[str, Number] | None) -> dict[str, Number]:
-    """Reducer for ``timings`` / ``call_counts``: the per-key maximum.
-
-    Every node writes the run's running totals, which only grow, so the maximum is the
-    latest total.
-    """
-    merged = dict(left or {})
-    for key, value in (right or {}).items():
-        merged[key] = max(merged.get(key, value), value)
-    return merged
 
 
 class ResearchTask(TypedDict):
@@ -71,25 +70,37 @@ class ResearchTask(TypedDict):
 
     index: int  # position of the sub-task in ``subtasks``
     subtask: str
-    attempt: int  # 1 = first search, 2 = the broadened extra search
 
 
 class WorkflowState(TypedDict, total=False):
-    """The main workflow's state (contract in :mod:`govassist.api.workflow`)."""
+    """The main workflow's state.
+
+    This is a contract: the UI, the evaluation and the load test read it, so keep it stable.
+    """
 
     question: str
-    subtasks: list[str]
-    results: Annotated[dict[int, SubtaskResult], merge_dicts]
-    attempts: Annotated[dict[int, int], merge_dicts]
+    subtasks: list[str]  # 1-4 strings
+    results: Annotated[dict[int, SubtaskResult], merge_dicts]  # by sub-task index
+
+    # The sub-tasks without relevant sources (written by check_completeness); the answer names each one.
+    unanswered: list[str]
+
+    # {data_type, hosting_region, model_type, scenario}, or {} when the check is skipped.
+    # scenario is planned_solution unless the question describes an incident.
     compliance_params: dict[str, str]
-    compliance_result: dict[str, Any]
-    rule_evidence: list[RuleEvidence]  # chunks from the documents behind the evaluated rules
+    compliance_result: ComplianceResult | None  # None when the check was skipped
+    # Chunks from the documents behind the evaluated rules; [] when the check did not run.
+    rule_evidence: list[RuleEvidence]
+
     answer: str
     answer_attempts: int  # drafts written by synthesize_answer (at most 2)
     answer_feedback: str | None  # why verify_answer rejected the last draft
-    verification: dict[str, Any]  # verify_answer's result, see govassist.api.workflow
+    # An answer still not faithful after one rewrite ends with workflow.UNVERIFIED_NOTE.
+    verification: Verification
+    # The cited chunks without duplicates, in sub-task order; empty when nothing was found.
     sources: list[SourceEntry]
+
+    # In execution order; every node update in workflow.stream() carries the steps it added.
+    # check_completeness emits "failed" for a sub-task without relevant sources;
+    # extract_compliance_params emits "skipped" when the compliance check will not run.
     steps: Annotated[list[StepRecord], operator.add]
-    timings: Annotated[dict[str, float], merge_totals]
-    call_counts: Annotated[dict[str, int], merge_totals]
-    error: str | None

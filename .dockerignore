@@ -13,7 +13,6 @@ __pycache__
 .DS_Store
 .claude
 .cursor
-.software-factory
 .mcp.json
 # root level only (the task brief); PDFs under data/kb still reach the image
 *.pdf

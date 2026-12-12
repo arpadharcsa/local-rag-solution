@@ -1,4 +1,4 @@
-"""USR-003-01: the evaluation set, its scoring and the evaluation script.
+"""The evaluation set, its scoring and the evaluation script.
 
 ``workflow.run`` is replaced by fakes (QA strategy: no real workflow needed for the
 script's own logic); the question file is the committed ``benchmarks/eval/questions.yaml``.
@@ -33,7 +33,7 @@ def _item(i, keywords=("residency",), sources=("data-residency-policy.md",)):
     }
 
 
-# --------------------------------------------------------------- AC-1: well-formed set
+# --------------------------------------------------------------- well-formed set
 def test_question_file_is_well_formed():
     items = yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))
     assert isinstance(items, list) and 10 <= len(items) <= 20
@@ -55,14 +55,14 @@ def test_question_file_is_well_formed():
 
 def test_expected_verdicts_are_what_the_compliance_tool_returns():
     """The expected verdicts are not hand-guessed: the deterministic tool agrees with them."""
-    from govassist.api.compliance.tool import check_compliance
+    from govassist.api.compliance.tool import check_parameters
     from tests.support.dummy_llm import DummyLLM
 
     compliance = [i for i in yaml.safe_load(QUESTIONS.read_text(encoding="utf-8")) if i["category"] == "compliance"]
     assert len(compliance) >= 3 and {i["expected_verdict"] for i in compliance} == {"pass", "fail"}
     for item in compliance:
         params = DummyLLM()._extract_params(item["question"])
-        status, failed = scoring.actual_verdict(check_compliance(**params))
+        status, failed = scoring.actual_verdict(check_parameters(**params))
         assert status == item["expected_verdict"], item["id"]
         assert set(failed) == set(item["expected_failed_rules"]), item["id"]
 
@@ -117,7 +117,7 @@ def test_cited_files_reads_workflow_sources():
     assert scoring.cited_files(sources) == ["a.md", "b.md"]
 
 
-# ------------------------------------------------------------ AC-2: scored results
+# ------------------------------------------------------------ scored results
 def test_evaluate_runs_every_question_through_the_workflow():
     calls = []
 
@@ -157,24 +157,7 @@ def test_main_prints_and_saves_the_table(tmp_path, capsys):
     assert {"category", "keyword_score", "source_score", "score", "error"} <= set(rows[0])
 
 
-def test_judge_is_off_by_default_and_optional(tmp_path):
-    questions = tmp_path / "q.yaml"
-    questions.write_text(yaml.safe_dump([_item(1)]), encoding="utf-8")
-    md, csv_path = tmp_path / "r.md", tmp_path / "r.csv"
-    run = lambda q: _state("residency", ["data-residency-policy.md"])
-
-    run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path)], run_fn=run)
-    with csv_path.open(encoding="utf-8") as fh:
-        assert next(csv.DictReader(fh))["judge"] == ""  # off by default: no LLM-as-judge call
-
-    run_eval.main(["--questions", str(questions), "--out", str(md), "--csv", str(csv_path), "--judge"], run_fn=run)
-    with csv_path.open(encoding="utf-8") as fh:
-        row = next(csv.DictReader(fh))
-    assert row["judge"] == "yes"  # the dummy LLM grades "yes"
-    assert float(row["score"]) == 1.0  # the judge never changes the deterministic score
-
-
-# ------------------------------------------------- AC-3: a failing question scores 0
+# ------------------------------------------------- a failing question scores 0
 def test_failing_and_empty_questions_score_zero_and_the_run_continues(tmp_path):
     items = [_item(i) for i in range(1, 6)]
     questions = tmp_path / "q.yaml"
@@ -222,11 +205,10 @@ def _compliance(status, failed=()):
     return {"status": status, "results": rules}
 
 
-def test_actual_verdict_reads_status_failed_rules_skipped_and_error():
+def test_actual_verdict_reads_status_failed_rules_and_skipped():
     assert scoring.actual_verdict(_compliance("fail", ["DR-01", "AI-04"])) == ("fail", ["DR-01", "AI-04"])
     assert scoring.actual_verdict({}) == ("skipped", [])
     assert scoring.actual_verdict(None) == ("skipped", [])
-    assert scoring.actual_verdict({"error": "invalid_parameter"}) == ("error", [])
 
 
 def test_verdict_is_correct_only_when_status_and_failed_rules_match():
@@ -289,6 +271,8 @@ def test_evaluate_reports_verdict_accuracy_and_abstention():
     assert m["oos_abstained"] == (1, 1)
     assert m["false_abstentions"] == (0, 3)
     text = run_eval.render_results(rows, "dummy")
+    assert "| Source score: expected files cited | 1.00 |" in text
+    assert "a correct answer in other words scores 0) | 1.00 |" in text
     assert "| Compliance verdict correct (status and failed rules) | 1/2 |" in text
     assert "| Out-of-scope questions abstained | 1/1 |" in text
     assert "| Q03 | out-of-scope | – | – | 1.00 |" in text
@@ -353,14 +337,6 @@ def test_retrieval_part_is_skipped_without_injected_retrievers_or_with_the_flag(
         rag_fn=lambda q: pytest.fail("rag"),
     )
     assert "Retrieval only" not in md.read_text(encoding="utf-8")
-
-
-def test_judge_prompt_carries_the_retrieved_chunks_and_the_dummy_checks_citations():
-    state = {"results": {0: {"documents": [{"text": "EU only.", "metadata": {"source": "a.md", "section": "S"}}]}}}
-    prompt = run_eval._judge_prompt("q?", "Per [a.md – S], EU only.", state)
-    assert "- [a.md – S] EU only." in prompt and prompt.endswith("Answer: Per [a.md – S], EU only.")
-    assert run_eval._judge("q?", "Per [a.md – S], EU only.", state) == "yes"
-    assert run_eval._judge("q?", "Per b.md, anything goes.", state) == "no"  # cites a file it never retrieved
 
 
 def test_load_questions_rejects_a_keyword_yaml_parsed_as_a_mapping(tmp_path):

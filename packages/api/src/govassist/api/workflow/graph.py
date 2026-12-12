@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
@@ -13,22 +13,20 @@ from govassist.core.timing import use_accumulator
 
 from ..state import ResearchTask, WorkflowState
 from .nodes import (
-    NodeFailedError,
     check_completeness,
     collect_rule_evidence,
     decompose,
     extract_compliance_params,
-    research_sends,
     research_subtask,
-    route_after_check,
-    route_after_verify,
     run_compliance_check,
     synthesize_answer,
     verify_answer,
 )
+from .routing import research_sends, route_after_verify, route_to_compliance_or_answer
+from .steps import NodeFailedError
 
-# Worst case: decompose, extract, 2 x (research, check), compliance, evidence,
-# 2 x (answer, verify) = 11 steps.
+# Worst case: decompose, extract, research, check, compliance, evidence,
+# 2 x (answer, verify) = 10 steps.
 RECURSION_LIMIT = 25
 
 
@@ -50,9 +48,8 @@ def build_workflow() -> CompiledStateGraph:
     graph.add_edge("research_subtask", "check_completeness")
     graph.add_conditional_edges(
         "check_completeness",
-        route_after_check,
+        route_to_compliance_or_answer,
         {
-            "research_subtask": "research_subtask",
             "run_compliance_check": "run_compliance_check",
             "synthesize_answer": "synthesize_answer",
         },
@@ -80,19 +77,16 @@ def initial_state(question: str) -> WorkflowState:
         question=question,
         subtasks=[],
         results={},
-        attempts={},
+        unanswered=[],
         compliance_params={},
-        compliance_result={},
+        compliance_result=None,
         rule_evidence=[],
         answer="",
         answer_attempts=0,
         answer_feedback=None,
-        verification={},
+        verification={"checked": False},
         sources=[],
         steps=[],
-        timings={},
-        call_counts={},
-        error=None,
     )
 
 
@@ -101,24 +95,35 @@ def _run_config() -> RunnableConfig:
 
 
 def run(question: str) -> dict[str, Any]:
-    """Run the workflow on one question and return the final state.
+    """Run the workflow on one question: the final state plus the run's ``timings`` and ``call_counts``.
+
+    ``timings`` is ``stage -> total seconds``: one entry per node name, ``retrieval`` (the
+    searches) and ``llm.<prompt_kind>`` (LLM calls). ``call_counts`` is ``stage -> number of calls``
+    with the same keys (e.g. ``llm.grade_batch`` = LLM gradings). Node times of parallel branches
+    add up, so ``research_subtask`` can exceed the wall-clock time of the run.
 
     A failing node's own exception is raised, so callers see e.g. the ``ConnectionError``.
     """
-    with use_accumulator():
+    with use_accumulator() as timing:
         try:
-            return workflow_graph.invoke(initial_state(question), config=_run_config())
+            final = workflow_graph.invoke(initial_state(question), config=_run_config())
         except NodeFailedError as exc:
             raise exc.cause from exc
+    calls = {stage: len(durations) for stage, durations in timing.calls().items()}
+    return {**final, "timings": timing.totals(), "call_counts": calls}
 
 
-def stream(question: str) -> Iterator[dict[str, Any]]:
+async def stream(question: str) -> AsyncIterator[dict[str, Any]]:
     """Yield ``{node_name: update}`` after each node, as LangGraph ``stream_mode="updates"``.
 
-    A failing node is raised as :class:`NodeFailedError`, which names the node.
+    Asynchronous, so a server streams it from its event loop: LangGraph runs the (sync) nodes
+    in worker threads with a copy of this context, so they all record into this run's timing
+    accumulator (the totals are not streamed; see :func:`run`). A failing node is raised as
+    :class:`NodeFailedError`, which names the node.
     """
     with use_accumulator():
-        yield from workflow_graph.stream(initial_state(question), config=_run_config(), stream_mode="updates")
+        async for event in workflow_graph.astream(initial_state(question), config=_run_config(), stream_mode="updates"):
+            yield event
 
 
 def export_mermaid() -> str:

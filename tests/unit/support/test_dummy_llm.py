@@ -1,7 +1,7 @@
 """The test double's contract: the other tests rely on these canned answers."""
 
 from govassist.api.llm import Verdict
-from govassist.api.rag.graph import Verdicts
+from govassist.api.rag.grading import Verdicts
 from govassist.api.workflow.parsing import ComplianceParams, Subtasks
 from tests.support.dummy_llm import DummyLLM
 
@@ -46,12 +46,23 @@ def test_dummy_decompose_single_topic_gives_one_subtask():
 
 def test_dummy_extract_params_demo_question():
     params = DummyLLM().invoke_structured("extract_params", DEMO, ComplianceParams).model_dump()
-    assert params == {"data_type": "customer_pii", "hosting_region": "us-east", "model_type": "third_party_api"}
+    assert params == {
+        "data_type": "customer_pii",
+        "hosting_region": "us-east",
+        "model_type": "third_party_api",
+        "scenario": None,
+    }
+
+
+def test_dummy_extract_params_sees_an_incident():
+    question = "Customer PII was exposed in us-east through a third-party model API: what now?"
+    params = DummyLLM().invoke_structured("extract_params", question, ComplianceParams).model_dump()
+    assert params["scenario"] == "incident"
 
 
 def test_dummy_extract_params_undeterminable_gives_nulls():
     params = DummyLLM().invoke_structured("extract_params", "How do we rotate secrets?", ComplianceParams).model_dump()
-    assert params == {"data_type": None, "hosting_region": None, "model_type": None}
+    assert params == {"data_type": None, "hosting_region": None, "model_type": None, "scenario": None}
 
 
 def test_dummy_answer_is_template_from_chunks():

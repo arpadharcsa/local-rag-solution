@@ -1,1 +1,1 @@
-"""Load test with latency metrics and a bottleneck report (USR-003-02): ``python -m benchmarks.loadtest.run``."""
+"""Load test with latency metrics and a bottleneck report: ``python -m benchmarks.loadtest.run``."""
