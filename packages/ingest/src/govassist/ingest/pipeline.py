@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when the cleaning or the metadata changes in a way that needs every file re-chunked
 # (a chunker change is covered by its name).
-PIPELINE_VERSION = 3
+PIPELINE_VERSION = 1
 RECORDS_FILE = "records.sqlite"  # the record manager's database, inside the index folder
 # Kept as it was when Chroma was the only store: a new namespace would orphan the existing records.
 RECORDS_NAMESPACE = f"chroma/{config.COLLECTION_NAME}"
