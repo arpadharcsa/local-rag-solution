@@ -11,17 +11,19 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
   Ragas + MLflow (evaluation).
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
   `core/` (`govassist.core`: `config`, `timing`, `embeddings`, `vector_index` (port), `chroma_index` (adapter),
-  `store` (factory + search)), `ingest/` (`govassist.ingest`: `sources`, `loaders`, `documents`, `chunking`, `pipeline`),
+  `store` (factory + search)), `ingest/` (`govassist.ingest`: `sources`, `loaders`, `documents`, `markdown`, `chunking`,
+  `pipeline`, `cli`),
   `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm`, `state`, `tools/` (the LLM tools,
   one subpackage each: `knowledge_retrieval/`, `compliance/` with its rules and check), `workflow/`, `rag/`, `server`),
-  `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has
-  `src/govassist/<name>/`. Root: `data/kb/`, `data/rules/` (compliance rules), `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real
-  model, not pytest), `reports/` (`eval/`, `loadtest/`: committed benchmark results; `tests/`: gitignored
-  JUnit + coverage).
+  `ui/` (`govassist.ui`: Streamlit page `app`, step `timeline`, HTTP `client`; imports no backend code). Each member has
+  `src/govassist/<name>/`. Root: `data/kb/`, `data/rules/` (compliance rules), `tests/`, `benchmarks/` (`eval/`,
+  `loadtest/`: need the real model, not pytest), `reports/` (`eval/`, `loadtest/`: committed benchmark results;
+  `tests/`: gitignored JUnit + coverage), `docs/` (`architecture/`: Structurizr workspace `workspace.dsl` with
+  `docs/` and `decisions/`; `hu/`: Hungarian requirements document).
 - Tests live only in the root `tests/`, one folder per kind: `unit/<package>/` (one module, fakes only: no index,
   embedding model, server or subprocess), `integration/` (real Chroma + embeddings, FastAPI `TestClient`,
   Streamlit `AppTest`, subprocess), `e2e/` (whole workflow on the sample KB), `packaging/` (Dockerfile, compose,
-  README). `tests/conftest.py` holds the shared fixtures, `tests/support/` the test double and constants. A new
+  README, `docs/`). `tests/conftest.py` holds the shared fixtures, `tests/support/` the test double and constants. A new
   test goes in the folder of the most real part it uses.
 - Dependencies: `uv add --package govassist-<member> <dep>` (dev tools: `uv add --dev`); commit `uv.lock`.
 - Test: `uv run pytest -q` (one kind: `uv run pytest -q tests/unit`; `--cov` enforces the coverage floor;
@@ -31,7 +33,9 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
 - Run: `uv sync`, `uv run python -m govassist.ingest`, `uv run uvicorn govassist.api.server:app --port 8000`,
   then `uv run govassist-ui`. Benchmarks: `uv run python -m benchmarks.eval.run_eval` (`--ablation`; runs in `.mlflow/`),
   `uv run locust` (needs the API running; settings in `[tool.locust]`).
-  Docker: `docker compose up -d --build` (ingest job -> api -> ui).
+  Docker: `docker compose up -d --build` (ingest job -> api -> ui). Architecture docs: `docker compose --profile docs
+  up -d structurizr` (http://localhost:8080); update `docs/architecture/` and `docs/hu/` when a module, node, setting
+  or committed result changes.
 
 ## Engineering approach
 

@@ -1,11 +1,13 @@
 # GovAssist on one host, with its own LLM: ollama (+ one-shot model pull) and ingest (one-shot)
 # -> api (:8000) -> ui (:8501). Start everything:  docker compose up -d --build
 # `ingest` brings the index in the shared volume up to date and exits, `ollama-pull` pulls
-# the model into the ollama volume and exits (about 2 GB on first start); `api` starts once
+# the model into the ollama volume and exits (qwen3.5:9b: about 6.6 GB on first start); `api` starts once
 # both succeeded, `ui` once the API is healthy. Re-run ingestion after editing data/kb:
 #   docker compose run --rm ingest
 # Browse the evaluation runs on :5001 (optional, not part of the stack above):
 #   docker compose --profile analytics up -d mlflow
+# Browse the architecture documentation (Structurizr, docs/architecture) on :8080 (optional):
+#   docker compose --profile docs up -d structurizr
 # The API uses only the `ollama` service; it never calls an Ollama outside this stack.
 # If Ollama stops later, the UI shows "LLM: unavailable" and questions fail until it is back.
 # No secrets in this file. Healthchecks live in the Dockerfile (one definition per image).
@@ -116,6 +118,20 @@ services:
         read_only: true            # a viewer: only the evaluation writes runs
         bind:
           create_host_path: false  # no runs yet: fail here instead of serving an empty folder
+    restart: unless-stopped
+
+  # Optional viewer of the architecture documentation: the C4 model, docs and decisions in
+  # docs/architecture/workspace.dsl, re-read on every page reload. Not hardened like the app
+  # containers: the Java server writes to its own filesystem and to the workspace folder
+  # (generated files there are gitignored).
+  structurizr:
+    profiles: [docs]
+    image: structurizr/structurizr:2026.10.26@sha256:8aebde645a7cc8d3b9e1e774cd6d75a84ce45d74ae70eb783876182fe7db31a2
+    command: ["local"]
+    ports:
+      - "127.0.0.1:8080:8080"      # no auth: this machine only
+    volumes:
+      - ./docs/architecture:/usr/local/structurizr
     restart: unless-stopped
 
 volumes:

@@ -2,7 +2,7 @@
 
 Every loader turns its file into Markdown-like text, so this is the one place that cleans
 Markdown syntax. Headings survive cleaning because chunking splits on them
-(:mod:`govassist.ingest.documents`).
+(:mod:`govassist.ingest.chunking`).
 """
 
 from __future__ import annotations

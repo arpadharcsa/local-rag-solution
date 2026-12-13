@@ -7,6 +7,10 @@ subgraph, runs a deterministic compliance-check tool, and answers with sources. 
 Streamlit page shows every step. It is built for a ten-minute stakeholder demo at $0
 running cost: a local open-source LLM through Ollama.
 
+The architecture is documented as a Structurizr (C4) workspace in [docs/](docs/README.md), and a
+Hungarian walk-through of the task's requirements is in [docs/hu/README.md](docs/hu/README.md); see
+[Documentation](#documentation).
+
 
 ## Problem
 
@@ -68,9 +72,9 @@ workflow in-process; the load test sends HTTP requests to the API, like the UI.
 | Package (`packages/…`) | Module | Contents | Depends on |
 |---|---|---|---|
 | `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `embeddings`, `vector_index` (the `VectorIndex` port), `chroma_index` (its Chroma adapter), `store` (`open_vector_index`, `search`, `warm_up`) | langchain-chroma, langchain-huggingface |
-| `govassist-ingest` (`ingest/`) | `govassist.ingest` | `sources`, `loaders`, `documents` (cleaning, metadata), `chunking` (LangChain text splitters), `pipeline` (incremental indexing with LangChain's indexing API); `python -m govassist.ingest` | core, pypdf, langchain-text-splitters, langchain-classic |
-| `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `tools/` (search, `compliance/`), `rag/`, `server` (FastAPI) | core, LangGraph, FastAPI |
-| `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, HTTP `client` | streamlit, httpx (no backend code) |
+| `govassist-ingest` (`ingest/`) | `govassist.ingest` | `sources`, `loaders`, `documents` (metadata) and `markdown` (front matter, cleaning), `chunking` (LangChain text splitters), `pipeline` (incremental indexing with LangChain's indexing API), `cli` (`python -m govassist.ingest`) | core, pypdf, langchain-text-splitters, langchain-classic |
+| `govassist-api` (`api/`) | `govassist.api` | `server` (FastAPI), `workflow/`, `state` (the state contract), `rag/`, `tools/` (search, `compliance/`), `llm`, `prompts/` (one system prompt per kind) | core, LangGraph, FastAPI |
+| `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page `app`, its step `timeline`, HTTP `client` | streamlit, httpx (no backend code) |
 
 ```mermaid
 flowchart LR
@@ -249,8 +253,11 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 
 ## Design decisions
 
-- **One LLM abstraction that fails loudly.** Every node calls
-  `get_llm().invoke(prompt_kind, prompt)`. The client pings Ollama (`/api/tags`, 2 s) and
+Each decision is also recorded, with its context and consequences, in
+[docs/architecture/decisions/](docs/architecture/decisions/).
+
+- **One LLM abstraction that fails loudly.** Every node calls `get_llm()` and then `invoke`,
+  `invoke_structured` or `invoke_tool` with its prompt kind. The client pings Ollama (`/api/tags`, 2 s) and
   checks that the model is pulled; if not, it raises `LLMUnavailableError` with the reason
   (and the `ollama pull` command), which the API reports on `GET /llm` and the UI shows.
   Only a working client is cached, so Ollama is probed again until it is ready. The
@@ -305,7 +312,8 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 
 Needs Docker only. `docker-compose.yml` runs the whole stack, its LLM included; the API
 never calls an Ollama outside it. Three services are built from the one `Dockerfile` (one
-target each), two run the pinned `ollama/ollama` image, and an optional one shows the evaluation runs:
+target each), two run the pinned `ollama/ollama` image, and two optional ones show the evaluation runs and the
+architecture documentation:
 
 | Service | Image | What it does |
 |---|---|---|
@@ -315,6 +323,7 @@ target each), two run the pinned `ollama/ollama` image, and an optional one show
 | `api` | target `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
 | `ui` | target `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
 | `mlflow` | `ghcr.io/mlflow/mlflow` | Optional, profile `analytics`: browse the evaluation runs on <http://localhost:5001> (see [Locally (uv)](#locally-uv)) |
+| `structurizr` | `structurizr/structurizr` | Optional, profile `docs`: the architecture documentation on <http://localhost:8080> (see [Documentation](#documentation)) |
 
 `api` starts once `ingest` and `ollama-pull` succeeded, so it never starts without its
 model; `ui` starts once the API is healthy. The backend images bundle the embedding model;
@@ -325,7 +334,8 @@ only embed new and changed files.
 docker compose up -d --build
 ```
 
-Open <http://localhost:8501> and click the **Demo** example in the sidebar. If Ollama stops
+Open <http://localhost:8501> and click the first example in the sidebar (the demo question:
+a customer-data chatbot in a non-EU region with a third-party model). If Ollama stops
 later, the sidebar shows "LLM: unavailable" with the reason and questions fail until it is
 back; the API probes it again on its next call, with no restart. After editing `data/kb`,
 update the index with `docker compose run --rm ingest`; after editing `data/rules`, rebuild
@@ -604,6 +614,24 @@ Optimization suggestions:
 
 - **Done: fewer LLM calls, and let Ollama decode in parallel.** Measured with `llama3.2:3b`, the default until then. The latest step skips the compliance-parameter call when the question does not mention all three parameters: 1.0 → 0.2 calls per query, mean latency 12.6 → 11.3 s, throughput 0.159 → 0.178 q/s (+12%). Earlier steps: batch grading, the distance gate, the LLM-free abstention, a tighter decompose prompt and `OLLAMA_NUM_PARALLEL=4`. All measurements are in `reports/loadtest/history.md`.
 - **Next: stream the answer and cache it.** The `answer` call is 49% of the mean latency. Streaming its tokens into the UI cuts the perceived wait to the first words; a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller model is the lever: `llama3.2:3b` had a mean latency of 11.0 s in the same test.
+
+## Documentation
+
+| Where | What |
+|---|---|
+| [docs/architecture/workspace.dsl](docs/architecture/workspace.dsl) | The C4 model in the Structurizr DSL: system context, containers, the components of the API (every workflow and RAG node), the ingestion job and the UI, dynamic views of a question, a workflow run, a RAG run and an ingestion run, and the compose and uv deployments |
+| [docs/architecture/docs/](docs/architecture/docs/) | The documentation shown with the diagrams: problem, workflow, RAG subgraph, tools, data integration, LLM, deployment and configuration, evaluation and load test, testing |
+| [docs/architecture/decisions/](docs/architecture/decisions/) | 12 architecture decision records (the design decisions above) |
+| [docs/hu/README.md](docs/hu/README.md) | Hungarian: each requirement of the task brief, how it is met, and where to find it |
+
+Browse the workspace with the Structurizr viewer, which re-reads the files on every page reload:
+
+```bash
+docker compose --profile docs up -d structurizr     # http://localhost:8080; stop: docker compose stop structurizr
+```
+
+`tests/packaging/test_docs.py` checks that the workspace names every workflow and RAG node and that the
+relative links in the Markdown docs resolve.
 
 ## Limitations
 

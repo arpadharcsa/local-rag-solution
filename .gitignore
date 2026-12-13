@@ -15,3 +15,6 @@ reports/loadtest/report_failures.csv
 reports/loadtest/report_exceptions.csv
 # MLflow store of the evaluation runs (benchmarks/eval)
 .mlflow/
+# written by the Structurizr viewer (docker compose --profile docs) next to workspace.dsl
+docs/architecture/.structurizr/
+docs/architecture/workspace.json
