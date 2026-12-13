@@ -8,7 +8,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from tests.support.helpers import KB_DIR
+from tests.support.helpers import KB_DIR, RULES_FILE
 
 ALLOWED = {
     "data_type": ["public", "internal", "customer_pii"],
@@ -31,21 +31,21 @@ VALID_RULE = {
 @pytest.fixture
 def check():
     """``check_compliance`` on the shipped rules, with the workload given as keyword strings."""
-    from govassist.api.compliance.rules import load_rules
-    from govassist.api.compliance.tool import Workload, check_compliance
+    from govassist.api.tools.compliance.check import Workload, check_compliance
+    from govassist.api.tools.compliance.rules import load_rules
 
     def _check(data_type, hosting_region, model_type, scenario="planned_solution"):
         workload = Workload(
             data_type=data_type, hosting_region=hosting_region, model_type=model_type, scenario=scenario
         )
-        return check_compliance(workload, load_rules())
+        return check_compliance(workload, load_rules(RULES_FILE))
 
     return _check
 
 
 @pytest.fixture
 def tool():
-    from govassist.api.compliance.tool import compliance_tool
+    from govassist.api.tools import compliance_tool
 
     return compliance_tool
 
@@ -112,8 +112,8 @@ def test_incident_scenario_is_accepted_and_evaluated(check):
 
 # ---- The check is a pure function of the workload and the rules it is given ---------
 def test_only_the_rules_passed_in_are_evaluated():
-    from govassist.api.compliance.rules import Rule
-    from govassist.api.compliance.tool import Workload, check_compliance
+    from govassist.api.tools.compliance.check import Workload, check_compliance
+    from govassist.api.tools.compliance.rules import Rule
 
     rule = Rule(**{**VALID_RULE, "when": {}, "require": {"model_type": ["self_hosted"]}})
     result = check_compliance(Workload(**FAILING), [rule])
@@ -124,8 +124,8 @@ def test_only_the_rules_passed_in_are_evaluated():
 
 
 def test_a_value_a_rule_does_not_allow_fails_it():
-    from govassist.api.compliance.rules import Rule
-    from govassist.api.compliance.tool import Workload, check_compliance
+    from govassist.api.tools.compliance.check import Workload, check_compliance
+    from govassist.api.tools.compliance.rules import Rule
 
     eu_west_only = Rule(**{**VALID_RULE, "when": {}})
     workload = Workload(**{**PASSING, "hosting_region": "eu-central"})
@@ -133,8 +133,8 @@ def test_a_value_a_rule_does_not_allow_fails_it():
 
 
 def test_no_applicable_rule_passes_with_nothing_evaluated():
-    from govassist.api.compliance.rules import Rule
-    from govassist.api.compliance.tool import Workload, check_compliance
+    from govassist.api.tools.compliance.check import Workload, check_compliance
+    from govassist.api.tools.compliance.rules import Rule
 
     pii_only = Rule(**VALID_RULE)
     assert check_compliance(Workload(**PASSING), [pii_only]) == {"status": "pass", "results": []}
@@ -185,23 +185,23 @@ def test_tool_works_through_langchain_invoke(check, tool):
 
 # ---- Rules file: 8-12 valid rules, sources exist, no eval ---------------------------
 def test_shipped_rules_file_has_8_to_12_valid_rules():
-    from govassist.api.compliance.rules import load_rules
+    from govassist.api.tools.compliance.rules import load_rules
 
-    rules = load_rules()  # raises ValidationError on any malformed rule
+    rules = load_rules(RULES_FILE)  # raises ValidationError on any malformed rule
     assert 8 <= len(rules) <= 12
     assert {"DR-01", "AI-03", "SEC-02"} <= {rule.id for rule in rules}
     assert all(rule.explanation.strip() for rule in rules)
 
 
 def test_every_rule_source_is_a_file_in_the_knowledge_base():
-    from govassist.api.compliance.rules import load_rules
+    from govassist.api.tools.compliance.rules import load_rules
 
-    for rule in load_rules():
+    for rule in load_rules(RULES_FILE):
         assert _kb_file_exists(rule.source), f"{rule.id}: {rule.source} not under data/kb"
 
 
 def test_a_valid_rules_file_loads_as_rules(tmp_path):
-    from govassist.api.compliance.rules import load_rules
+    from govassist.api.tools.compliance.rules import load_rules
 
     (rule,) = load_rules(_write_rules(tmp_path, VALID_RULE))
     assert rule.id == "T-1"
@@ -222,22 +222,30 @@ def test_a_valid_rules_file_loads_as_rules(tmp_path):
     ],
 )
 def test_a_malformed_rule_is_refused_with_its_problem(tmp_path, change, message):
-    from govassist.api.compliance.rules import load_rules
+    from govassist.api.tools.compliance.rules import load_rules
 
     with pytest.raises(ValidationError, match=re.escape(message)):
         load_rules(_write_rules(tmp_path, {**VALID_RULE, **change}))
 
 
+def test_the_tool_checks_against_the_rules_file_the_setting_names(monkeypatch, tmp_path, tool):
+    monkeypatch.setenv("GOVASSIST_RULES_FILE", str(_write_rules(tmp_path, VALID_RULE)))
+
+    result = tool.invoke({"data_type": "customer_pii", "hosting_region": "us-east", "model_type": "self_hosted"})
+
+    assert [rule["rule_id"] for rule in result["results"]] == ["T-1"]
+
+
 def test_a_duplicate_rule_id_is_refused(tmp_path):
-    from govassist.api.compliance.rules import load_rules
+    from govassist.api.tools.compliance.rules import load_rules
 
     with pytest.raises(ValidationError, match="duplicate rule id: T-1"):
         load_rules(_write_rules(tmp_path, VALID_RULE, VALID_RULE))
 
 
 def test_compliance_code_does_not_use_eval():
-    from govassist.api.compliance import rules, tool
+    from govassist.api.tools.compliance import check, rules, tool
 
-    for module in (rules, tool):
+    for module in (rules, check, tool):
         source = Path(module.__file__).read_text(encoding="utf-8")
         assert "eval(" not in source and "exec(" not in source

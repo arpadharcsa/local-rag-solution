@@ -12,11 +12,11 @@ from typing import Any
 
 from govassist.core import config
 
-from ..compliance.tool import ComplianceResult, RuleResult, compliance_tool
 from ..llm import get_llm
 from ..rag.graph import rag_graph
-from ..rag.search_tool import search_tool
 from ..state import ResearchTask, RuleEvidence, SubtaskResult, WorkflowState
+from ..tools import compliance_tool, search_tool
+from ..tools.compliance.check import ComplianceResult, RuleResult
 from .answer import (
     NO_SOURCES_ANSWER,
     REWRITE_INSTRUCTION,

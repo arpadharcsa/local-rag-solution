@@ -9,8 +9,8 @@ from collections.abc import Iterable
 
 from govassist.core.store import ChunkMetadata, RetrievedChunk
 
-from ..compliance.tool import ComplianceResult, RuleResult
 from ..state import SourceEntry, WorkflowState
+from ..tools.compliance.check import ComplianceResult, RuleResult
 
 # 200 left llama3.2:3b filling gaps from its own knowledge
 CHUNK_PROMPT_CHARS = 500

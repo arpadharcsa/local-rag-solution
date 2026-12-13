@@ -25,8 +25,8 @@ from govassist.core import config
 from govassist.core.store import IndexNotBuiltError
 
 from ..llm import get_llm
+from ..tools import search_tool
 from .grading import Grading, grade
-from .search_tool import search_tool
 from .state import RagInput, RagOutput, RagState
 
 

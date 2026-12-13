@@ -1,4 +1,5 @@
-# Governance rules for the compliance check. Format and validation: rules.py.
+# Governance rules for the compliance check. Format and validation:
+# packages/api/src/govassist/api/tools/compliance/rules.py.
 #
 # Each rule is an allow-list:
 #   id           stable rule id, cited in results
@@ -9,7 +10,7 @@
 #   explanation  one sentence shown with the result
 #   source       the knowledge-base file (under data/kb/) the rule comes from
 #
-# Fields and values: the Literal types in rules.py (data_type, hosting_region, model_type, scenario).
+# Fields and values: the Literal types in that module (data_type, hosting_region, model_type, scenario).
 # Matchers are plain value lists; nothing in this file is executed.
 
 rules:

@@ -180,7 +180,7 @@ def test_dockerfile_targets_copy_what_they_run_and_start_it():
     assert "govassist.ingest" in _args(ingest, "CMD")
 
     api = _image(stages, "api")
-    assert "packages/api/" in _args(api, "COPY")
+    assert "packages/api/" in _args(api, "COPY") and "/app/data/rules/" in _args(api, "COPY")
     assert "8000" in _args(api, "EXPOSE")
     assert "uvicorn" in _args(api, "CMD") and "govassist.api.server:app" in _args(api, "CMD")
 

@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from govassist.api.rag import search_tool
+from govassist.api.tools.knowledge_retrieval import tool as search_tool
 from govassist.core import config
 from govassist.core.timing import TimingAccumulator, use_accumulator
 from tests.support.dummy_llm import DUMMY_RELEVANCE_MAX_DISTANCE, DummyLLM

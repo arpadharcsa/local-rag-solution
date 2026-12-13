@@ -64,6 +64,10 @@ class Settings(BaseSettings):
         default_factory=lambda: Path.cwd() / "data" / "kb",
         description="Knowledge-base folder (default: <cwd>/data/kb).",
     )
+    rules_file: Path = Field(
+        default_factory=lambda: Path.cwd() / "data" / "rules" / "compliance-rules.yaml",
+        description="Compliance rules file (default: <cwd>/data/rules/compliance-rules.yaml).",
+    )
     chroma_dir: Path = Field(
         default_factory=lambda: Path.cwd() / ".chroma",
         description="Vector-index folder (default: <cwd>/.chroma).",

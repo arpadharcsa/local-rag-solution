@@ -1,4 +1,4 @@
-"""The retrieval tool: :data:`search_tool`, the LangChain tool ``search_knowledge_base``.
+"""The knowledge-base search tool: :data:`search_tool`, the LangChain tool ``search_knowledge_base``.
 
 Both places that search the index call it: the RAG subgraph (the whole knowledge base) and the
 main workflow's ``collect_rule_evidence`` (one document). Every call is timed as ``retrieval``.

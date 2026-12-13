@@ -69,7 +69,7 @@ workflow in-process; the load test sends HTTP requests to the API, like the UI.
 |---|---|---|---|
 | `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `embeddings`, `vector_index` (the `VectorIndex` port), `chroma_index` (its Chroma adapter), `store` (`open_vector_index`, `search`, `warm_up`) | langchain-chroma, langchain-huggingface |
 | `govassist-ingest` (`ingest/`) | `govassist.ingest` | `sources`, `loaders`, `documents` (cleaning, metadata), `chunking` (LangChain text splitters), `pipeline` (incremental indexing with LangChain's indexing API); `python -m govassist.ingest` | core, pypdf, langchain-text-splitters, langchain-classic |
-| `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `rag/`, `compliance/`, `server` (FastAPI) | core, LangGraph, FastAPI |
+| `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `tools/` (search, `compliance/`), `rag/`, `server` (FastAPI) | core, LangGraph, FastAPI |
 | `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, HTTP `client` | streamlit, httpx (no backend code) |
 
 ```mermaid
@@ -80,7 +80,7 @@ flowchart LR
     Eval[benchmarks.eval.run_eval] --> WF
     Load[Locust load test] -- "HTTP: /ask" --> API
     WF --> RAG[[RAG subgraph: retrieve / grade / rewrite]]
-    WF --> CC[Compliance tool + rules.yaml]
+    WF --> CC[Compliance tool + data/rules]
     RAG --> VS[(Chroma index, ./.chroma)]
     RAG --> LLM[LLM client]
     WF --> LLM
@@ -176,19 +176,24 @@ not part of the 8 above, and it runs on its own:
 
 ### Tools
 
-1. **Knowledge-base search**: `govassist.api.rag.search_tool.search_tool`, semantic search over
+Both live in `govassist.api.tools`, one subpackage each with the tool in `tool.py`:
+`knowledge_retrieval/` wraps the index search of `govassist.core.store`; `compliance/` also holds
+the rules and the check behind its tool.
+
+1. **Knowledge-base search**: `govassist.api.tools.search_tool`, semantic search over
    a Chroma index of heading-aware chunks (at most 800 characters, 80 overlap) embedded with
    `all-MiniLM-L6-v2`. The RAG subgraph calls it for every query, and `collect_rule_evidence`
    calls it with `source` to search one document. Chunk metadata is `source, doc_type, title,
    section` (plus `path` for incremental updates).
-2. **Compliance check**: `govassist.api.compliance.tool.check_compliance(workload, rules)`,
+2. **Compliance check**: `govassist.api.tools.compliance.check.check_compliance(workload, rules)`,
    a pure function of a typed `Workload` (`data_type`, `hosting_region`, `model_type`,
    `scenario="planned_solution"`) and the rules it is given. It returns `{status: pass|fail,
    results: [{rule_id, passed, explanation, source}]}`; each `source` is a knowledge-base
-   file. The rules in `govassist/api/compliance/rules.yaml` are allow-lists (`when` a workload
+   file. The rules in `data/rules/compliance-rules.yaml` (`GOVASSIST_RULES_FILE`) are allow-lists (`when` a workload
    matches, `require` these values; data only, no `eval`), so anything a rule does not
    allow fails. `load_rules()` validates the file when the API starts and refuses a
-   malformed one. The LLM calls the check through the LangChain tool `compliance_tool`: it reads
+   malformed one. The LLM calls the check through the LangChain tool
+   `govassist.api.tools.compliance_tool`: it reads
    the tool's description and argument schema and answers with a call, which the workflow
    validates and runs.
 
@@ -323,7 +328,8 @@ docker compose up -d --build
 Open <http://localhost:8501> and click the **Demo** example in the sidebar. If Ollama stops
 later, the sidebar shows "LLM: unavailable" with the reason and questions fail until it is
 back; the API probes it again on its next call, with no restart. After editing `data/kb`,
-update the index with `docker compose run --rm ingest`. `docker compose down` stops
+update the index with `docker compose run --rm ingest`; after editing `data/rules`, rebuild
+the API with `docker compose up -d --build api`. `docker compose down` stops
 everything and keeps the volumes. On a Mac the `ollama` container has no GPU, so answers
 are slower than with a native Ollama (the latency numbers below were measured natively).
 

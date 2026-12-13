@@ -52,7 +52,7 @@ def test_every_expected_source_is_a_knowledge_base_file():
 
 def test_expected_verdicts_are_what_the_compliance_tool_returns():
     """The expected verdicts are not hand-guessed: the deterministic tool agrees with them."""
-    from govassist.api.compliance.tool import compliance_tool
+    from govassist.api.tools import compliance_tool
     from tests.support.dummy_llm import DummyLLM
 
     compliance = [i for i in questions.load_questions() if i.category == "compliance"]

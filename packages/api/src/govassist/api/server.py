@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 from govassist.core import config, store
 
 from . import llm, workflow
-from .compliance.rules import load_rules
+from .tools.compliance.rules import load_rules
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +85,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     ``pydantic.ValidationError`` here, so the API does not start with them.
     """
     logger.info("Settings: %s", config.get_settings().model_dump_json())
-    logger.info("Compliance rules: %d loaded", len(load_rules()))
+    logger.info("Compliance rules: %d loaded", len(load_rules(config.get_settings().rules_file)))
     try:
         logger.info("Warm-up done in %.2f s", store.warm_up())
     except Exception as exc:  # noqa: BLE001 - a failed warm-up only means a slower first query

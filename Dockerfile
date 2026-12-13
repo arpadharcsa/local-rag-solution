@@ -77,6 +77,7 @@ ENV HF_HOME=/opt/hf-cache \
     TRANSFORMERS_OFFLINE=1 \
     ANONYMIZED_TELEMETRY=False \
     GOVASSIST_KB_DIR=/app/data/kb \
+    GOVASSIST_RULES_FILE=/app/data/rules/compliance-rules.yaml \
     GOVASSIST_CHROMA_DIR=/app/.chroma \
     GOVASSIST_OLLAMA_BASE_URL=http://ollama:11434
 COPY --from=build-backend /opt/venv /opt/venv
@@ -94,6 +95,8 @@ CMD ["python", "-m", "govassist.ingest"]
 
 # ---------------------------------------------------------------------------------- api
 FROM backend AS api
+# The compliance rules only; the knowledge base reaches the API through the index.
+COPY --from=build-backend /kb-data/rules/ /app/data/rules/
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 \
     CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=3)"]

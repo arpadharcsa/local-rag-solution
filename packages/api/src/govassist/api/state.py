@@ -7,8 +7,8 @@ from typing import Annotated, Literal, TypedDict, TypeVar
 
 from govassist.core.store import RetrievedChunk
 
-from .compliance.tool import ComplianceResult
 from .rag.state import RagStep
+from .tools.compliance.check import ComplianceResult
 
 K = TypeVar("K")
 V = TypeVar("V")

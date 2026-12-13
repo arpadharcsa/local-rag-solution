@@ -102,7 +102,7 @@ def _fake_evidence_search(query, k=4, chroma_dir=None, where=None):
 @pytest.fixture(autouse=True)
 def fake_evidence(monkeypatch):
     """The rule-evidence search, without an index (the real one is covered by tests/e2e/test_smoke.py)."""
-    from govassist.api.rag import search_tool
+    from govassist.api.tools.knowledge_retrieval import tool as search_tool
 
     calls = []
 
@@ -308,7 +308,7 @@ def test_demo_question_runs_the_compliance_tool_and_cites_its_rules(wf, fake_rag
 
 
 def test_compliance_tool_is_called_through_its_tool_interface(monkeypatch, wf, fake_rag):
-    from govassist.api.compliance.tool import compliance_tool
+    from govassist.api.tools import compliance_tool
 
     calls = []
 
@@ -360,7 +360,7 @@ def test_a_tool_call_with_invalid_arguments_skips_compliance(monkeypatch, wf, fa
 
 
 def test_the_compliance_tool_is_the_tool_offered_to_the_model(monkeypatch, wf, fake_rag):
-    from govassist.api.compliance.tool import compliance_tool
+    from govassist.api.tools import compliance_tool
 
     offered = []
 
@@ -518,7 +518,7 @@ def test_rule_evidence_searches_each_document_behind_the_evaluated_rules(wf, fak
 
 
 def test_rule_evidence_query_is_built_from_the_rules_explanations(monkeypatch, wf, fake_rag):
-    from govassist.api.rag import search_tool
+    from govassist.api.tools.knowledge_retrieval import tool as search_tool
 
     queries = []
 

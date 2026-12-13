@@ -1,4 +1,7 @@
-"""The governance rules of the compliance check, read and validated from ``rules.yaml``.
+"""The governance rules of the compliance check, read and validated from the rules file.
+
+The file is ``data/rules/compliance-rules.yaml`` (setting ``GOVASSIST_RULES_FILE``): the rules are
+governance content that cites the knowledge base, so they live beside it, not in the code.
 
 A rule is an allow-list::
 
@@ -29,8 +32,6 @@ DataType = Literal["public", "internal", "customer_pii"]
 HostingRegion = Literal["eu-west", "eu-central", "us-east", "ap-south"]
 ModelType = Literal["self_hosted", "third_party_api"]
 Scenario = Literal["planned_solution", "incident"]
-
-RULES_PATH = Path(__file__).with_name("rules.yaml")
 
 
 class Conditions(BaseModel):
@@ -63,7 +64,7 @@ class Rule(BaseModel):
 
 
 class RulesFile(BaseModel):
-    """The content of ``rules.yaml``."""
+    """The content of the rules file."""
 
     rules: tuple[Rule, ...]
 
@@ -77,8 +78,8 @@ class RulesFile(BaseModel):
 
 
 @lru_cache
-def load_rules(path: Path = RULES_PATH) -> tuple[Rule, ...]:
-    """The rules of ``path`` (default: the shipped ``rules.yaml``), read once per path.
+def load_rules(path: Path) -> tuple[Rule, ...]:
+    """The rules of the file ``path``, read once per path.
 
     Raises ``pydantic.ValidationError``, which names the position and the problem, for a malformed file.
     """

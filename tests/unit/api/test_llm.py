@@ -6,8 +6,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from govassist.api import llm
-from govassist.api.compliance.tool import compliance_tool
 from govassist.api.prompts import PROMPTS, PromptKind
+from govassist.api.tools import compliance_tool
 from govassist.api.workflow.parsing import Subtasks
 from govassist.core.timing import TimingAccumulator, use_accumulator
 

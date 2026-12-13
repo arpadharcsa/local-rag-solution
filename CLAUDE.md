@@ -12,10 +12,10 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
   `core/` (`govassist.core`: `config`, `timing`, `embeddings`, `vector_index` (port), `chroma_index` (adapter),
   `store` (factory + search)), `ingest/` (`govassist.ingest`: `sources`, `loaders`, `documents`, `chunking`, `pipeline`),
-  `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm`, `state`, `workflow/`, `rag/`,
-  `compliance/`, `server`),
+  `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm`, `state`, `tools/` (the LLM tools,
+  one subpackage each: `knowledge_retrieval/`, `compliance/` with its rules and check), `workflow/`, `rag/`, `server`),
   `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has
-  `src/govassist/<name>/`. Root: `data/kb/`, `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real
+  `src/govassist/<name>/`. Root: `data/kb/`, `data/rules/` (compliance rules), `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real
   model, not pytest), `reports/` (`eval/`, `loadtest/`: committed benchmark results; `tests/`: gitignored
   JUnit + coverage).
 - Tests live only in the root `tests/`, one folder per kind: `unit/<package>/` (one module, fakes only: no index,
@@ -52,7 +52,7 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
 
 **SOLID** (applied pragmatically, not ceremonially)
 - *Single responsibility*: one reason to change per module, class and function. Keep retrieval (`rag/`),
-  compliance checking (`compliance/`), orchestration (`workflow/`) and presentation (`ui/`) apart; the UI
+  compliance checking (`tools/compliance/`), orchestration (`workflow/`) and presentation (`ui/`) apart; the UI
   holds no business logic.
 - *Open/closed*: extend by adding an implementation (e.g. a new `BaseLLM` provider behind `get_llm()`), not by
   growing `if provider == ...` chains across the codebase.
@@ -70,7 +70,8 @@ directions, the simplest code that meets the task's acceptance criteria wins: th
 - Intention-revealing names; no abbreviations beyond the domain's own (RAG, LLM, KB).
 - Small functions that do one thing at one level of abstraction; prefer early returns to nested conditionals.
 - Type hints on all public functions (mypy runs in CI); no `Any` without a reason.
-- No magic numbers or strings: thresholds, model names and paths live in `config.py` or `rules.yaml`.
+- No magic numbers or strings: thresholds, model names and paths live in `config.py` or
+  `data/rules/compliance-rules.yaml`.
 - Fail loudly at boundaries with specific exceptions; never swallow errors silently.
 - Comments explain *why*, not *what*; a docstring on every public module, class and function.
 - No duplication: extract shared logic once it is truly the same concept, not merely similar-looking code.

@@ -1,7 +1,7 @@
 """The test double's contract: the other tests rely on these canned answers."""
 
-from govassist.api.compliance.tool import compliance_tool
 from govassist.api.rag.grading import Verdicts
+from govassist.api.tools import compliance_tool
 from govassist.api.workflow.parsing import Subtasks
 from tests.support.dummy_llm import DummyLLM
 

@@ -16,7 +16,7 @@ from pydantic import RootModel
 
 from govassist.core import config
 
-from ..compliance.tool import DEFAULT_SCENARIO, Workload
+from ..tools.compliance.check import DEFAULT_SCENARIO, Workload
 
 
 class Subtasks(RootModel[list[str]]):
