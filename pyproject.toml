@@ -17,8 +17,8 @@ dependencies = ["govassist-core", "govassist-ingest", "govassist-api", "govassis
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
-    "ruff==0.14.10",
-    "mypy==1.19.1",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
     "types-PyYAML",
     "httpx==0.29.0",
     "pytest-cov==7.1.0",
