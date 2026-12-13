@@ -67,8 +67,8 @@ workflow in-process; the load test sends HTTP requests to the API, like the UI.
 
 | Package (`packages/…`) | Module | Contents | Depends on |
 |---|---|---|---|
-| `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `store` (embedding model, Chroma vector store, `search`, `warm_up`): the read side of the index | langchain-chroma, langchain-huggingface |
-| `govassist-ingest` (`ingest/`) | `govassist.ingest` | loaders, cleaning, chunking (LangChain text splitters), incremental indexing (LangChain indexing API); `python -m govassist.ingest` | core, pypdf, langchain-text-splitters, langchain-classic |
+| `govassist-core` (`core/`) | `govassist.core` | `config`, `timing`, `embeddings`, `vector_index` (the `VectorIndex` port), `chroma_index` (its Chroma adapter), `store` (`open_vector_index`, `search`, `warm_up`) | langchain-chroma, langchain-huggingface |
+| `govassist-ingest` (`ingest/`) | `govassist.ingest` | `sources`, `loaders`, `documents` (cleaning, metadata), `chunking` (LangChain text splitters), `pipeline` (incremental indexing with LangChain's indexing API); `python -m govassist.ingest` | core, pypdf, langchain-text-splitters, langchain-classic |
 | `govassist-api` (`api/`) | `govassist.api` | `llm`, `workflow`, `rag/`, `compliance/`, `server` (FastAPI) | core, LangGraph, FastAPI |
 | `govassist-ui` (`ui/`) | `govassist.ui` | the Streamlit page, HTTP `client` | streamlit, httpx (no backend code) |
 
@@ -203,15 +203,42 @@ region and a model, and an `incident` scenario counts only with incident wording
 
 ### Data integration
 
-`python -m govassist.ingest` reads every file under `data/kb/` that has a loader:
-Markdown (front matter, headings as sections), plain text, and PDF (one section per page,
-the PDF title as document title); add a reader to `govassist.ingest.documents.LOADERS` for more formats.
-Sections come from LangChain's `MarkdownHeaderTextSplitter`, chunks from its
-`RecursiveCharacterTextSplitter`. Re-runs are **incremental** through LangChain's indexing
-API: a record manager (`records.sqlite` in the index folder) keeps a hash of every chunk, so
-only new chunks are embedded and the chunks of changed and removed files are deleted from the
-index; a change to the embedding model or chunking settings rebuilds it, as does
-`--full`. In compose the `ingest` job runs before the API on every `up`, so a changed
+`python -m govassist.ingest` brings the index up to date with `data/kb/`. The process
+(`govassist.ingest.pipeline.run`) is one stream of stages, each behind a small seam, so a new
+storage, format, chunking strategy or vector store is one new implementation plus one wiring line:
+
+```mermaid
+flowchart LR
+    Src["DocumentSource<br/>(sources)<br/>LocalFolderSource"] -- "paths, bytes" --> Load["loader per suffix<br/>(loaders.LOADERS)<br/>md, txt, pdf"]
+    Load -- "Markdown-like text" --> Prep["prepare_document<br/>(documents, markdown)<br/>front matter, cleaning, metadata"]
+    Prep -- "body + metadata" --> Chunk["Chunker<br/>(chunking)<br/>MarkdownSectionChunker"]
+    Chunk -- "chunks (lazy)" --> Idx["LangChain index()<br/>+ record manager<br/>hash, embed new, delete stale"]
+    Idx --> VS[("VectorIndex<br/>(core.vector_index)<br/>ChromaIndex")]
+```
+
+| To add | Implement | Wire it in |
+|---|---|---|
+| a file format | a `bytes -> str` loader producing Markdown-like text | `LOADERS` in `govassist.ingest.loaders`, and the suffix in `config.KB_FILE_SUFFIXES` |
+| a storage (object store, wiki export ...) | `DocumentSource`: `paths()` and `read_bytes(path)` | `govassist.ingest.pipeline.ingest` (the composition root) |
+| a chunking strategy | `Chunker`: `name` and `split(text, metadata)` | `govassist.ingest.pipeline.ingest` |
+| a vector store | `VectorIndex`: `built_version`, `recreate`, `langchain_store`, `count`, `search` (cosine distances) | `govassist.core.store.open_vector_index`, used by ingestion and the API alike |
+
+The defaults: Markdown (front matter, headings as sections), plain text, and PDF (one
+section per page, the PDF title as document title); sections come from LangChain's
+`MarkdownHeaderTextSplitter`, chunks of at most 800 characters (80 overlap) from its
+`RecursiveCharacterTextSplitter`. A file that cannot be read or is empty is skipped with a
+warning. Files are read and chunked while earlier batches are embedded, so memory holds about
+one embedding batch, not the whole knowledge base.
+
+Re-runs are **incremental** through LangChain's indexing API: a record manager
+(`records.sqlite` in the index folder) keeps a hash of every chunk, so only new chunks are
+embedded and the chunks of changed and removed files are deleted from the index; a change to
+the embedding model or the chunker (its name carries its settings) rebuilds it, as does
+`--full`. Each run logs the stage it is in and the wiring it uses (`Pipeline: source=…, chunker=…,
+index=…`) and ends with a summary: files per doc type, chunks added / unchanged / removed, and
+the seconds per stage (`Stages: open …, discover …, read …, chunk …, embed+write …, total …`; `open` includes loading
+the embedding model).
+In compose the `ingest` job runs before the API on every `up`, so a changed
 knowledge base is picked up then; in a running stack, run `docker compose run --rm ingest`
 (the API reads the updated index on its next search).
 
@@ -394,19 +421,27 @@ Trade-offs of `qwen3.5:9b`:
 | Needs | Ollama 0.30 or later running, the model pulled, about 8 GB RAM free. |
 | Cost, network | $0; only `localhost:11434`, no API key. |
 
-Why this model: the same 19 evaluation questions, prompts and machine, one run per model. All three got every
-verdict and every abstention right.
+Why this model: seven local models with tool calling, compared on the same questions, prompts and machine
+([reports/eval/models.md](reports/eval/models.md) has the method, every question and the details).
+"Setups checked right" and "General questions left unchecked" count the compliance tool call on 56 questions;
+the other columns are the 19 evaluation questions.
 
-| Model | Download | Context recall | Context precision | Semantic similarity | Seconds per question |
-|---|---|---|---|---|---|
-| `llama3.2:3b` | 2 GB | 0.97 | 0.67 | 0.76 | 9.0 |
-| `qwen3.5:4b` | 3.3 GB | 1.00 | 0.76 | 0.77 | 17.6 |
-| `qwen3.5:9b` (default) | 6.6 GB | 1.00 | 0.78 | 0.78 | 24.6 |
+| Model | Download | Setups checked right (of 32) | General questions left unchecked (of 24) | Verdict correct | Context recall | Context precision | Seconds per question |
+|---|---|---|---|---|---|---|---|
+| `qwen3.5:9b` (default) | 6.6 GB | 32 | 22 | 1.00 | 1.00 | 0.78 | 24.6 |
+| `qwen3.5:4b` | 3.3 GB | 28 | 23 | 1.00 | 1.00 | 0.76 | 17.6 |
+| `gemma4:e4b` | 6.6 GB | 25 | 24 | 0.75 | 1.00 | 0.73 | 15.8 |
+| `granite4.1:3b` | 2.1 GB | 32 | 6 | 1.00 | 1.00 | 0.67 | 9.0 |
+| `llama3.2:3b` | 2.0 GB | 32 | 3 | 1.00 | 0.97 | 0.67 | 9.0 |
+| `ministral-3:3b` | 3.0 GB | 8 | 24 | 0.00 | 0.84 | 0.62 | 13.4 |
+| `lfm2.5:8b` | 5.2 GB | 0 | 24 | 0.00 | 0.82 | 0.60 | 16.1 |
 
-They differ most in when they call the compliance tool. `llama3.2:3b` also calls it for nearly every general
-question that mentions data, a region and a model; `qwen3.5:4b` sometimes skips a setup that needs the
-check; `qwen3.5:9b` did neither often (see [Limitations](#limitations)). If speed matters more, for example in
-compose on a Mac, set `GOVASSIST_LLM_MODEL=llama3.2:3b`: it is about three times as fast and needs about 4 GB RAM.
+`qwen3.5:9b` is the only one that gets both kinds of question nearly always right. If speed matters more, for
+example in compose on a Mac, set `GOVASSIST_LLM_MODEL=qwen3.5:4b`: about 30% faster, with every verdict of the
+evaluation right, but it skipped 4 of the 32 setups. `llama3.2:3b` and `granite4.1:3b` are nearly three times as
+fast, but request the check for most general questions too. `gemma4:e4b` skips the check on the demo question,
+`ministral-3:3b` rarely requests it with this prompt, and `lfm2.5:8b` writes out its reasoning even when told not
+to, which the client does not handle.
 
 Qwen 3.5 can write out its reasoning before it answers. The client switches that off (`reasoning=False`),
 because the reasoning would use up the output limit of each call before the answer starts.
@@ -580,7 +615,8 @@ Optimization suggestions:
   model type) and two scenarios; anything else in a question is not checked.
 - The model decides whether a question needs the compliance check, and it can be wrong. A question that mentions
   data, a region and a model without describing a setup ("Which model may we use for customer data in the EU?")
-  can get a verdict on a setup the model assumed. In a manual check, `qwen3.5:9b` did this for 2 of 24 such
+  can get a verdict on a setup the model assumed. In the [model comparison](reports/eval/models.md),
+  `qwen3.5:9b` did this for 2 of 24 such
   questions (`llama3.2:3b` for 21) and requested the right check for all 32 questions that did describe a
   setup. The prompt was tuned with those questions, so expect more errors on new ones. The "Agent steps" panel
   shows the arguments it used.

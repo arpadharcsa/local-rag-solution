@@ -5,6 +5,7 @@ Stages are free-form strings. Conventions used across the code base:
 * ``retrieval``          one ``search_knowledge_base`` call (in a ``measure`` block)
 * ``llm.<prompt_kind>``  one LLM call (``llm.grade_batch``, ``llm.decompose`` ...)
 * ``<node name>``        one run of a main-workflow node (recorded by ``workflow_node``)
+* ``ingest.<stage>``     one ingestion stage (``govassist.ingest.pipeline``)
 
 A run installs its own :class:`TimingAccumulator` with :func:`use_accumulator`; code
 that records while none is installed writes to a process-wide default one. The

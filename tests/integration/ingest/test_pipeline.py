@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from govassist.core import config, store
+from govassist.core import chroma_index, config, embeddings, store
 from govassist.ingest import cli, pipeline
 from tests.support.helpers import ROOT
 
@@ -21,12 +21,12 @@ def test_ingest_cli_prints_summary_and_is_idempotent(tmp_path, capsys):
     chroma = tmp_path / ".chroma"
     assert cli.main(["--chroma-dir", str(chroma)]) == 0
     out = capsys.readouterr().out
-    first = store.get_client(chroma).get_collection(config.COLLECTION_NAME).count()
+    first = store.open_vector_index(chroma).count()
     assert "documents" in out and "chunks" in out and str(first) in out
     assert chroma.exists()
 
     assert cli.main(["--chroma-dir", str(chroma)]) == 0
-    second = store.get_client(chroma).get_collection(config.COLLECTION_NAME).count()
+    second = store.open_vector_index(chroma).count()
     assert first == second > 0
 
 
@@ -35,7 +35,7 @@ def test_sample_kb_has_15_to_30_docs_and_valid_chunks(sample_index):
     assert 15 <= summary.documents <= 30
     assert summary.skipped == 0
     assert set(summary.per_type) == {"adr", "runbook", "policy"}
-    coll = store.get_client(sample_index["path"]).get_collection(config.COLLECTION_NAME)
+    coll = chroma_index.get_client(sample_index["path"]).get_collection(config.COLLECTION_NAME)
     data = coll.get()
     assert all(d.strip() and len(d) <= config.CHUNK_MAX_CHARS for d in data["documents"])
 
@@ -87,7 +87,7 @@ def test_empty_and_unreadable_files_are_skipped_with_warning(tmp_path, caplog):
     assert summary.documents == 3 and summary.skipped == 2
     warned = " ".join(r.message for r in caplog.records if r.levelno == logging.WARNING)
     assert "empty.md" in warned and "locked.md" in warned
-    coll = store.get_client(tmp_path / "chroma").get_collection(config.COLLECTION_NAME)
+    coll = chroma_index.get_client(tmp_path / "chroma").get_collection(config.COLLECTION_NAME)
     sources = {m["source"] for m in coll.get()["metadatas"]}
     assert sources == {"valid_a.md", "valid_b.md", "valid_c.md"}
 
@@ -99,7 +99,7 @@ def test_metadata_title_and_doc_type_from_front_matter_and_folder(tmp_path):
     shutil.copy(FIXTURES / "valid_a.md", kb / "policies" / "valid_a.md")
     shutil.copy(FIXTURES / "valid_b.md", kb / "adr" / "valid_b.md")
     pipeline.ingest(kb, tmp_path / "c")
-    metas = store.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
+    metas = chroma_index.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
     a = [m for m in metas if m["source"] == "valid_a.md"]
     b = [m for m in metas if m["source"] == "valid_b.md"]
     assert {m["doc_type"] for m in a} == {"policy"} and {m["title"] for m in a} == {"Alpha Policy"}
@@ -150,7 +150,7 @@ def test_concurrent_get_client_calls_share_one_client(tmp_path):
 
     def work() -> None:
         barrier.wait()
-        clients.append(store.get_client(tmp_path / "shared"))
+        clients.append(chroma_index.get_client(tmp_path / "shared"))
 
     threads = [threading.Thread(target=work) for _ in range(8)]
     for t in threads:
@@ -165,12 +165,12 @@ def test_warm_up_opens_the_index_and_reports_its_duration(sample_index, tmp_path
     shutil.copytree(sample_index["path"], cold)
     seconds = store.warm_up(cold)
     assert seconds >= 0
-    assert str(cold) in store._CLIENTS  # the client is open before the first real query
+    assert str(cold) in chroma_index._CLIENTS  # the client is open before the first real query
 
 
 def test_warm_up_without_an_index_only_loads_the_model(tmp_path):
     assert store.warm_up(tmp_path / "nothing") >= 0  # no IndexNotBuiltError
-    assert store._EMBEDDINGS is not None
+    assert embeddings._EMBEDDINGS is not None
 
 
 # ---- incremental ingestion: only new, changed and removed files ----------------------
@@ -194,7 +194,7 @@ def _count_embeds(monkeypatch):
 
 
 def _sources(chroma):
-    coll = store.get_client(chroma).get_collection(config.COLLECTION_NAME)
+    coll = chroma_index.get_client(chroma).get_collection(config.COLLECTION_NAME)
     return sorted({m["source"] for m in coll.get()["metadatas"]})
 
 
@@ -259,7 +259,7 @@ def test_full_flag_rebuilds_even_when_nothing_changed(tmp_path, capsys):
 def test_chunks_carry_their_path_under_the_kb_folder(tmp_path):
     kb_root, _ = _kb(tmp_path)
     pipeline.ingest(kb_root, tmp_path / "c")
-    metas = store.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
+    metas = chroma_index.get_client(tmp_path / "c").get_collection(config.COLLECTION_NAME).get()["metadatas"]
     a = [m for m in metas if m["source"] == "valid_a.md"]
     assert {m["path"] for m in a} == {"policies/valid_a.md"}
 

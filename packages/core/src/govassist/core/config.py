@@ -31,7 +31,7 @@ DOC_TYPE_BY_FOLDER = {
     "policies": "policy",
 }
 DEFAULT_DOC_TYPE = "policy"
-KB_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".pdf")  # one loader each in govassist.ingest.documents
+KB_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".pdf")  # one loader each in govassist.ingest.loaders
 
 # Main workflow
 MAX_SUBTASKS = 4  # a question is split into at most this many research sub-tasks

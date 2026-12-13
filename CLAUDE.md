@@ -10,7 +10,8 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
   Streamlit, PyYAML, pytest, Locust,
   Ragas + MLflow (evaluation).
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
-  `core/` (`govassist.core`: `config`, `timing`, `store`), `ingest/` (`govassist.ingest`: pipeline),
+  `core/` (`govassist.core`: `config`, `timing`, `embeddings`, `vector_index` (port), `chroma_index` (adapter),
+  `store` (factory + search)), `ingest/` (`govassist.ingest`: `sources`, `loaders`, `documents`, `chunking`, `pipeline`),
   `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm`, `state`, `workflow/`, `rag/`,
   `compliance/`, `server`),
   `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has

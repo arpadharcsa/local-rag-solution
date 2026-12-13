@@ -8,7 +8,7 @@ from pathlib import Path
 
 from govassist.core import config
 
-from .pipeline import IngestSummary, ingest
+from .pipeline import STAGES, IngestSummary, ingest
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +29,19 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def format_summary(summary: IngestSummary, chroma_dir: Path | str) -> str:
-    """One line: what is in the index now, and what this run changed."""
+    """Two lines: what is in the index now and what this run changed; how long each stage took."""
     types = ", ".join(f"{doc_type}={count}" for doc_type, count in sorted(summary.per_type.items())) or "none"
     how = "rebuilt" if summary.rebuilt else "updated"
     return (
         f"Ingested {summary.documents} documents ({types}); "
         f"skipped {summary.skipped}; {summary.chunks} chunks indexed "
         f"into collection '{config.COLLECTION_NAME}' at {chroma_dir} "
-        f"({how}: {summary.added} chunks added, {summary.unchanged} unchanged, {summary.removed} removed)"
+        f"({how}: {summary.added} chunks added, {summary.unchanged} unchanged, {summary.removed} removed)\n"
+        f"{format_stages(summary.seconds)}"
     )
+
+
+def format_stages(seconds: dict[str, float]) -> str:
+    """``Stages: open 2.10 s, discover 0.01 s, ..., total 10.33 s``."""
+    timings = ", ".join(f"{stage.replace('_', '+')} {seconds.get(stage, 0.0):.2f} s" for stage in STAGES)
+    return f"Stages: {timings}"
