@@ -22,11 +22,6 @@ def _names(result):
     return [s["name"] for s in result["steps"]]
 
 
-def _verdict(yes):
-    """The raw ``grade`` answer: the JSON string ``"yes"`` or ``"no"``."""
-    return json.dumps("yes" if yes else "no")
-
-
 def _verdicts(*verdicts):
     """The raw ``grade_batch`` answer: a JSON list."""
     return json.dumps(list(verdicts))
@@ -47,8 +42,6 @@ class KeywordGrader(DummyLLM):
         return bool(self.keyword and self.keyword in text)
 
     def _complete(self, prompt_kind, prompt):
-        if prompt_kind == "grade":
-            return _verdict(self._relevant(prompt))
         if prompt_kind == "grade_batch":
             return _verdicts(*("yes" if self._relevant(chunk) else "no" for chunk in _batch_chunks(prompt)))
         return super()._complete(prompt_kind, prompt)
@@ -223,7 +216,7 @@ def test_an_off_topic_question_stays_unanswered_under_a_generic_search_query(rag
     state = {"question": question, "query": f"{question} ({GENERIC_QUERY})"}
     retrieved = g.retrieve(state)
     assert retrieved["documents"]
-    assert g.grade_documents({**state, **retrieved})["graded"] == []
+    assert g.grade_documents({**state, **retrieved})["documents"] == []
 
 
 def test_grading_measures_the_distance_to_the_question(monkeypatch, rag):
@@ -262,20 +255,21 @@ def _graded_with(monkeypatch, rag, fake):
     return rag.invoke({"question": COVERED})
 
 
-def test_batch_mode_grades_every_chunk_in_one_call(monkeypatch, rag):
+def test_one_call_grades_every_chunk(monkeypatch, rag):
     fake = FakeLLM(grade_batch=lambda p: _verdicts("yes", "no", "yes", "no"))
     result = _graded_with(monkeypatch, rag, fake)
     assert fake.calls == ["grade_batch"]
     assert len(result["documents"]) == 2
-    assert result["steps"][1]["detail"] == "2/4 chunks relevant (1 batch call)"
+    assert result["steps"][1]["detail"] == "2/4 chunks relevant (1 LLM call)"
 
 
-def test_an_unusable_batch_answer_falls_back_to_one_call_per_chunk(monkeypatch, rag):
-    fake = FakeLLM(grade_batch=lambda p: _verdicts("yes", "no"), grade=lambda p: _verdict(True))  # 2 for 4 chunks
+@pytest.mark.parametrize("answer", [_verdicts("yes", "no"), _verdicts("maybe"), "not JSON"])  # 4 chunks to grade
+def test_an_unusable_grading_answer_keeps_the_chunks_near_the_question(monkeypatch, rag, answer):
+    fake = FakeLLM(grade_batch=lambda p: answer)
     result = _graded_with(monkeypatch, rag, fake)
-    assert fake.calls == ["grade_batch"] + ["grade"] * 4
+    assert fake.calls == ["grade_batch"]
     assert len(result["documents"]) == 4
-    assert "1 call per chunk" in result["steps"][1]["detail"]
+    assert result["steps"][1]["detail"] == "4/4 chunks relevant (LLM answer unusable, kept all)"
 
 
 def test_batch_prompt_numbers_the_chunks_and_names_their_source(monkeypatch, rag):
@@ -301,7 +295,6 @@ def test_chunks_far_from_the_question_are_rejected_without_an_llm_call(monkeypat
     monkeypatch.delenv("GOVASSIST_GRADE_MAX_DISTANCE")  # the production default
     fake = FakeLLM(
         grade_batch=lambda p: _verdicts(*["yes"] * p.count("\nChunk ")),
-        grade=lambda p: _verdict(True),
         rewrite=lambda p: "football world cup winner 2022",
     )
     import govassist.api.rag.graph as g
@@ -328,7 +321,7 @@ def test_only_the_near_chunks_go_to_the_llm(monkeypatch, rag):
     assert prompts[0].count("\n\nChunk ") == 2
     assert len(result["documents"]) == 2 and all(d["distance"] <= cap for d in result["documents"])
     n, far = len(distances), len(distances) - 2
-    assert result["steps"][1]["detail"] == f"2/{n} chunks relevant (1 batch call; {far} over the distance cap)"
+    assert result["steps"][1]["detail"] == f"2/{n} chunks relevant (1 LLM call; {far} over the distance cap)"
 
 
 def test_gate_off_sends_every_chunk_to_the_llm(monkeypatch, rag):
@@ -344,7 +337,6 @@ def test_gate_off_sends_every_chunk_to_the_llm(monkeypatch, rag):
 def test_near_but_rejected_chunks_still_get_rewrites(monkeypatch, rag):
     fake = FakeLLM(
         grade_batch=lambda p: _verdicts(*["no"] * p.count("\n\nChunk ")),
-        grade=lambda p: _verdict(False),
         rewrite=lambda p: "data residency regions",
     )
     result = _graded_with(monkeypatch, rag, fake)

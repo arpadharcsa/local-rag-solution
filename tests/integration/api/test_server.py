@@ -42,24 +42,23 @@ def test_llm_reports_the_available_model(client):
     response = client.get("/llm")
 
     assert response.status_code == 200
-    assert response.json() == {"available": True, "model": "llama3.2:3b"}
+    assert response.json() == {"available": True, "model": "qwen3.5:9b"}
 
 
 def test_llm_reports_503_with_the_reason_when_ollama_is_not_ready(client, monkeypatch):
     from govassist.api import llm
-    from govassist.api.llm import factory
 
     def unavailable(model, base_url):
         raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
 
-    monkeypatch.setattr(factory, "connect", unavailable)
+    monkeypatch.setattr(llm, "connect", unavailable)
 
     response = client.get("/llm")
 
     assert response.status_code == 503
     assert response.json() == {
         "available": False,
-        "model": "llama3.2:3b",
+        "model": "qwen3.5:9b",
         "error": "Ollama is unreachable at http://localhost:11434 (refused).",
     }
 
@@ -94,13 +93,13 @@ def test_stream_subtask_indices_arrive_as_string_keys(client):
 def test_stream_error_is_the_last_line_and_names_the_failed_node(client, monkeypatch):
     async def failing(question):
         yield {"decompose": {"subtasks": ["a"], "steps": [{"name": "decompose", "detail": "", "status": "done"}]}}
-        raise workflow.NodeFailedError("extract_compliance_params", RuntimeError("Ollama went away"))
+        raise workflow.NodeFailedError("request_compliance_check", RuntimeError("Ollama went away"))
 
     monkeypatch.setattr(workflow, "stream", failing)
     events = _events(client, "anything")
     assert [e["type"] for e in events] == ["update", "error"]
     assert events[-1]["message"] == "RuntimeError: Ollama went away"
-    assert events[-1]["failed_node"] == "extract_compliance_params"
+    assert events[-1]["failed_node"] == "request_compliance_check"
 
 
 def test_a_failure_outside_any_node_is_reported_as_the_workflow(client, monkeypatch):

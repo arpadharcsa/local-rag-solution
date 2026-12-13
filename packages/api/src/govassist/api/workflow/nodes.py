@@ -12,11 +12,11 @@ from typing import Any
 
 from govassist.core import config
 
-from ..compliance.tool import ComplianceResult, InvalidParameter, RuleResult, compliance_tool
+from ..compliance.tool import ComplianceResult, RuleResult, compliance_tool
 from ..llm import get_llm
 from ..rag.graph import rag_graph
 from ..rag.search_tool import search_tool
-from ..state import ResearchTask, RuleEvidence, SubtaskResult, Verification, WorkflowState
+from ..state import ResearchTask, RuleEvidence, SubtaskResult, WorkflowState
 from .answer import (
     NO_SOURCES_ANSWER,
     REWRITE_INSTRUCTION,
@@ -29,8 +29,7 @@ from .answer import (
     gap_line,
     with_required_lines,
 )
-from .parsing import ComplianceParams, Subtasks, clean_subtasks, complete_params, unstated_params
-from .routing import MAX_ANSWER_DRAFTS
+from .parsing import Subtasks, checked_arguments, clean_subtasks, unstated_params
 from .steps import step, workflow_node
 
 logger = logging.getLogger(__name__)
@@ -38,7 +37,8 @@ logger = logging.getLogger(__name__)
 EVIDENCE_CHUNKS_PER_DOCUMENT = 1
 ONE_SUBTASK = "1 sub-task (the question as asked)"
 NO_CITATION = "it names none of its sources"
-PARAMS_NOT_DETERMINABLE = "parameters not determinable from the question: compliance check skipped"
+TOOL_NOT_CALLED = "the model did not call the compliance tool: compliance check skipped"
+INVALID_ARGUMENTS = "the model called the compliance tool with invalid arguments: compliance check skipped"
 _CITED_FILE = re.compile(rf"[\w.-]+(?:{'|'.join(re.escape(suffix) for suffix in config.KB_FILE_SUFFIXES)})\b")
 
 
@@ -60,28 +60,32 @@ def decompose(state: WorkflowState) -> dict[str, Any]:
     return {"subtasks": subtasks, "steps": [step(detail)]}
 
 
-@workflow_node("extract_compliance_params")
-def extract_compliance_params(state: WorkflowState) -> dict[str, Any]:
-    """The question's compliance parameters and scenario; ``{}`` (check skipped) unless it states all three.
+@workflow_node("request_compliance_check")
+def request_compliance_check(state: WorkflowState) -> dict[str, Any]:
+    """Offer the compliance tool to the LLM: the arguments it calls it with, or ``{}`` (check skipped).
 
-    A question that does not mention all three needs no LLM call: whatever the model
-    answered, the check would be skipped.
+    A question that does not mention all three parameters needs no LLM call: whatever arguments
+    the model chose, it would have invented one of them.
     """
     question = state["question"]
     unstated = unstated_params(question)
     if unstated:
-        detail = f"{', '.join(unstated)} not stated in the question: compliance check skipped"
-        return {"compliance_params": {}, "steps": [step(detail, "skipped")]}
+        return _no_check(f"{', '.join(unstated)} not stated in the question: compliance check skipped")
     llm = get_llm()
     try:
-        params = complete_params(llm.invoke_structured("extract_params", question, ComplianceParams), question)
+        arguments = llm.invoke_tool("request_compliance_check", question, compliance_tool)
+        if arguments is None:
+            return _no_check(TOOL_NOT_CALLED)
+        params = checked_arguments(arguments, question)
     except ValueError as exc:  # pydantic ValidationError and LangChain OutputParserException
-        logger.warning("extract_params answer invalid (%s): compliance check skipped", exc)
-        params = {}
-    if not params:
-        return {"compliance_params": {}, "steps": [step(PARAMS_NOT_DETERMINABLE, "skipped")]}
+        logger.warning("compliance tool call invalid (%s): compliance check skipped", exc)
+        return _no_check(INVALID_ARGUMENTS)
     detail = ", ".join(f"{name}={value}" for name, value in params.items())
     return {"compliance_params": params, "steps": [step(detail)]}
+
+
+def _no_check(reason: str) -> dict[str, Any]:
+    return {"compliance_params": {}, "steps": [step(reason, "skipped")]}
 
 
 @workflow_node("research_subtask")
@@ -122,10 +126,8 @@ def check_completeness(state: WorkflowState) -> dict[str, Any]:
 
 @workflow_node("run_compliance_check")
 def run_compliance_check(state: WorkflowState) -> dict[str, Any]:
-    """Run the deterministic compliance tool on the extracted parameters."""
-    result: ComplianceResult | InvalidParameter = compliance_tool.invoke(dict(state["compliance_params"]))
-    if "error" in result:  # ComplianceParams admits only values the tool accepts: a programming error
-        raise RuntimeError(f"the compliance tool rejected the workflow's parameters: {result}")
+    """Run the compliance tool call the model asked for."""
+    result: ComplianceResult = compliance_tool.invoke(dict(state["compliance_params"]))
     failed = failed_rules(result)
     detail = f"{result['status'].upper()}: {len(result['results'])} rule(s) evaluated"
     detail += f"; failed: {cite_rules(failed)}" if failed else "; none failed"
@@ -204,7 +206,7 @@ def verify_answer(state: WorkflowState) -> dict[str, Any]:
     Default" instead of the file, and a rewrite does not change that.
     """
     if not config.get_settings().verify_answer:
-        return {"verification": Verification(checked=False), "steps": [step("answer verification off", "skipped")]}
+        return {"steps": [step("answer verification off", "skipped")]}
     drafts, answer = state["answer_attempts"], state["answer"]
     sources = [doc["metadata"] for doc in evidence_docs(state)]
     source_files = {source["source"] for source in sources}
@@ -212,15 +214,12 @@ def verify_answer(state: WorkflowState) -> dict[str, Any]:
     unsupported = sorted(cited_files - source_files)
     names_a_title = any(source["title"].lower() in answer.lower() for source in sources)
     uncited = bool(sources) and not cited_files and not names_a_title
-    verification = Verification(
-        checked=True, faithful=not (unsupported or uncited), unsupported_citations=unsupported, drafts=drafts
-    )
-    if verification["faithful"]:
+    if not unsupported and not uncited:
         detail = f"every cited file is among the {len(source_files)} source file(s)"
-        return {"verification": verification, "answer_feedback": None, "steps": [step(detail)]}
+        return {"answer_feedback": None, "steps": [step(detail)]}
     feedback = NO_CITATION if uncited else f"it cites {', '.join(unsupported)}, which no search returned"
-    if drafts < MAX_ANSWER_DRAFTS:
+    if drafts < config.MAX_ANSWER_DRAFTS:
         retry = step(f"not supported: {feedback}; rewriting once", "retry")
-        return {"verification": verification, "answer_feedback": feedback, "steps": [retry]}
+        return {"answer_feedback": feedback, "steps": [retry]}
     flagged = step(f"still not supported after a rewrite ({feedback}): answer flagged", "failed")
-    return {"verification": verification, "answer": f"{answer}\n\n{UNVERIFIED_NOTE}", "steps": [flagged]}
+    return {"answer_feedback": feedback, "answer": f"{answer}\n\n{UNVERIFIED_NOTE}", "steps": [flagged]}

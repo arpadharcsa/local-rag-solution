@@ -10,13 +10,13 @@ from langchain_core.tools import StructuredTool
 
 from govassist.core import config
 from govassist.core.store import RetrievedChunk, search
-from govassist.core.timing import timed
+from govassist.core.timing import measure
 
 
-@timed("retrieval")
 def search_knowledge_base(query: str, k: int = config.TOP_K, source: str | None = None) -> list[RetrievedChunk]:
     """The ``k`` chunks nearest to ``query``, best first; only chunks of the file ``source`` when given."""
-    return search(query, k=k, where={"source": source} if source else None)
+    with measure("retrieval"):
+        return search(query, k=k, where={"source": source} if source else None)
 
 
 search_tool = StructuredTool.from_function(

@@ -9,7 +9,7 @@
 #   explanation  one sentence shown with the result
 #   source       the knowledge-base file (under data/kb/) the rule comes from
 #
-# Fields and values: rules.py ALLOWED_VALUES (data_type, hosting_region, model_type, scenario).
+# Fields and values: the Literal types in rules.py (data_type, hosting_region, model_type, scenario).
 # Matchers are plain value lists; nothing in this file is executed.
 
 rules:

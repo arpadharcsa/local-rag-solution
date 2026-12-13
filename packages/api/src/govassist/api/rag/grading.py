@@ -1,9 +1,9 @@
 """Grading: which of the retrieved chunks are relevant to the question.
 
 A chunk farther than ``GOVASSIST_GRADE_MAX_DISTANCE`` from the question is irrelevant without an
-LLM call; the LLM answers yes/no for the rest. A chunk is graded against the *question*, never
-against a rewritten search query: a query that drifts towards generic wording must not make an
-off-topic chunk "relevant".
+LLM call; one LLM call answers yes/no for each of the rest. A chunk is graded against the
+*question*, never against a rewritten search query: a query that drifts towards generic wording
+must not make an off-topic chunk "relevant".
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pydantic import RootModel
 from govassist.core import config
 from govassist.core.store import RetrievedChunk, embed
 
-from ..llm import BaseLLM, Verdict
+from ..llm import BaseLLM
 from .state import RagState
 
 logger = logging.getLogger(__name__)
@@ -27,28 +27,25 @@ class Verdicts(RootModel[list[Literal["yes", "no"]]]):
 
 
 class Grading(NamedTuple):
-    """The relevance of some chunks to the question."""
+    """The chunks that are relevant to the question."""
 
-    verdicts: list[bool]  # one per chunk, in chunk order
-    how: str  # how the verdicts were obtained, for the step log
+    relevant: list[RetrievedChunk]
+    how: str  # how they were chosen, for the step log
     nothing_near: bool = False  # every chunk was over the distance cap
 
 
 def grade(llm: BaseLLM, state: RagState, docs: list[RetrievedChunk]) -> Grading:
     """Grade ``docs`` against the question: the distance cap first, then the LLM for the chunks within it."""
-    question = state["question"]
     cap = config.get_settings().grade_max_distance
     if cap is None:
-        return _ask_llm(llm, question, docs)
-    near = [i for i, distance in enumerate(_distances_to_question(state, docs)) if distance <= cap]
+        return _ask_llm(llm, state["question"], docs)
+    distances = _distances_to_question(state, docs)
+    near = [doc for doc, distance in zip(docs, distances, strict=True) if distance <= cap]
     if not near:
-        how = f"all over the distance cap {cap:.2f}, no LLM call"
-        return Grading([False] * len(docs), how, nothing_near=True)
-    near_grading = _ask_llm(llm, question, [docs[i] for i in near])
-    relevant = {i for i, verdict in zip(near, near_grading.verdicts, strict=True) if verdict}
+        return Grading([], f"all over the distance cap {cap:.2f}, no LLM call", nothing_near=True)
+    grading = _ask_llm(llm, state["question"], near)
     far = len(docs) - len(near)
-    how = f"{near_grading.how}; {far} over the distance cap" if far else near_grading.how
-    return Grading([i in relevant for i in range(len(docs))], how)
+    return grading._replace(how=f"{grading.how}; {far} over the distance cap") if far else grading
 
 
 def _distances_to_question(state: RagState, docs: list[RetrievedChunk]) -> list[float]:
@@ -60,43 +57,28 @@ def _distances_to_question(state: RagState, docs: list[RetrievedChunk]) -> list[
     return [1.0 - float(question_vector @ vector) for vector in chunk_vectors]  # unit vectors: dot product = cosine
 
 
-# --------------------------------------------------------------------- asking the LLM
 def _ask_llm(llm: BaseLLM, question: str, docs: list[RetrievedChunk]) -> Grading:
-    """The LLM's verdicts for ``docs``.
+    """The chunks the LLM says yes to, in one call.
 
-    One call grades every chunk; an answer that does not validate, or has not exactly one
-    verdict per chunk, falls back to one call per chunk (as does a single chunk).
+    An answer that does not validate, or has not exactly one verdict per chunk, keeps every
+    chunk: they passed the distance cap, and the answer may use nothing but its sources.
     """
-    how = "1 call per chunk"
-    if len(docs) > 1:
-        batch = _batch_verdicts(llm, question, docs)
-        if len(batch) == len(docs):
-            return Grading(batch, "1 batch call")
-        how = "batch answer unusable, 1 call per chunk"
-    verdicts = [llm.invoke_structured("grade", _grade_message(question, doc), Verdict).yes for doc in docs]
-    return Grading(verdicts, how)
-
-
-def _batch_verdicts(llm: BaseLLM, question: str, docs: list[RetrievedChunk]) -> list[bool]:
-    """The verdicts of one ``grade_batch`` call; empty when the answer does not validate."""
     try:
-        answer = llm.invoke_structured("grade_batch", _grade_batch_message(question, docs), Verdicts)
+        verdicts = llm.invoke_structured("grade_batch", _grade_message(question, docs), Verdicts).root
     except ValueError as exc:  # pydantic ValidationError and LangChain OutputParserException
-        logger.warning("Batch grading answer invalid (%s): grading chunk by chunk", exc)
-        return []
-    return [verdict == "yes" for verdict in answer.root]
+        logger.warning("Grading answer invalid: %s", exc)
+        verdicts = []
+    if len(verdicts) != len(docs):
+        logger.warning("%d verdicts for %d chunks: keeping every chunk", len(verdicts), len(docs))
+        return Grading(docs, "LLM answer unusable, kept all")
+    return Grading([doc for doc, verdict in zip(docs, verdicts, strict=True) if verdict == "yes"], "1 LLM call")
 
 
-def _grade_message(question: str, doc: RetrievedChunk) -> str:
-    return f"Question: {question}\nChunk ({_source(doc)}): {doc['text']}"
-
-
-def _grade_batch_message(question: str, docs: list[RetrievedChunk]) -> str:
-    chunks = [f"Chunk {n} ({_source(doc)}): {doc['text']}" for n, doc in enumerate(docs, 1)]
+def _grade_message(question: str, docs: list[RetrievedChunk]) -> str:
+    chunks = [
+        f"Chunk {n} ({doc['metadata']['source']} - {doc['metadata']['section']}): {doc['text']}"
+        for n, doc in enumerate(docs, 1)
+    ]
     # A small model copies the length of any example list, so the count is stated per message.
     count = f"Reply with a JSON list of exactly {len(docs)} verdicts, one per chunk 1-{len(docs)}."
     return "\n\n".join([f"Question: {question}", *chunks, count])
-
-
-def _source(doc: RetrievedChunk) -> str:
-    return f"{doc['metadata']['source']} - {doc['metadata']['section']}"

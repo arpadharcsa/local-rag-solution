@@ -71,12 +71,12 @@ def _updates(answer: str):
     step = lambda name, detail: {"name": name, "detail": detail, "status": "done", "duration": 0.1}
     yield {"decompose": {"subtasks": ["q"], "steps": [step("decompose", "1 sub-task")]}}
     yield {
-        "extract_compliance_params": {
+        "request_compliance_check": {
             "compliance_params": {},
             "steps": [
                 {
-                    "name": "extract_compliance_params",
-                    "detail": "parameters not determinable from the question: compliance check skipped",
+                    "name": "request_compliance_check",
+                    "detail": "the model did not call the compliance tool: compliance check skipped",
                     "status": "skipped",
                     "duration": 0.1,
                 }
@@ -103,7 +103,7 @@ def workflow_module(index_env):
 def test_welcome_state_shows_title_and_an_enabled_input():
     at = _app()
 
-    assert at.title[0].value == "GovAssist"
+    assert at.title[0].value == "AI Governance Assistant"
     assert "Ask across ADRs, runbooks and policies" in at.caption[0].value
     assert not at.chat_message
     proto = _chat_input_proto(at)
@@ -125,18 +125,17 @@ def test_llm_status_shows_the_local_model_name():
 
     (status,) = at.sidebar.success
     assert "LLM: local" in status.value
-    assert "llama3.2:3b" in status.value
+    assert "qwen3.5:9b" in status.value
     assert not at.sidebar.error
 
 
 def test_llm_status_shows_why_the_local_model_is_unavailable(monkeypatch):
     from govassist.api import llm
-    from govassist.api.llm import factory
 
     def unavailable(model, base_url):
         raise llm.LLMUnavailableError("Ollama is unreachable at http://localhost:11434 (refused).")
 
-    monkeypatch.setattr(factory, "connect", unavailable)
+    monkeypatch.setattr(llm, "connect", unavailable)
     at = _app()
 
     (error,) = at.sidebar.error
@@ -173,7 +172,7 @@ def test_demo_conversation_shows_steps_answer_compliance_and_sources(workflow_mo
     names = [_step_name(r) for r in rows]
     assert names[0] == "Decompose"
     assert "split into 3 sub-tasks" in rows[0]
-    assert names[1] == "Extract compliance parameters"
+    assert names[1] == "Request compliance check"
     assert "customer_pii" in rows[1]
     # the sub-tasks are researched in parallel: rows appear as each one finishes
     assert sorted(n for n in names if n.startswith("Research sub-task")) == [
@@ -233,7 +232,7 @@ def test_single_topic_question_has_no_compliance_check(workflow_module):
     (assistant,) = _messages(at, "assistant")
 
     rows = _rows(assistant.status[0])
-    assert any("Compliance check skipped" in r and "parameters not determinable" in r for r in rows)
+    assert any("Compliance check skipped" in r and "not stated in the question" in r for r in rows)
     assert sum("Research sub-task" in r for r in rows) == 1
 
     text = _text(assistant)
@@ -283,7 +282,7 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
 
     async def failing(question):
         yield next(_updates("x"))
-        raise workflow_module.NodeFailedError("extract_compliance_params", RuntimeError("LLM unreachable"))
+        raise workflow_module.NodeFailedError("request_compliance_check", RuntimeError("LLM unreachable"))
 
     monkeypatch.setattr(workflow_module, "stream", failing)
     at = _ask(_app(), "first question")
@@ -295,7 +294,7 @@ def test_workflow_error_is_shown_and_the_page_stays_usable(monkeypatch, workflow
     assert "LLM unreachable" in error.value
     assert "Traceback" not in error.value
     (status,) = assistant.status
-    assert status.label == "Stopped at: extract_compliance_params"
+    assert status.label == "Stopped at: request_compliance_check"
     assert status.state == "error"
     assert not _chat_input_proto(at).disabled
 

@@ -1,4 +1,4 @@
-"""RAG subgraph: retrieve -> grade_documents -> (rewrite_query -> retrieve) | finish.
+"""RAG subgraph: retrieve -> grade_documents -> (rewrite_query -> retrieve) | END.
 
     from govassist.api.rag.graph import rag_graph
     rag_graph.invoke({"question": "Which region may we host customer data in?"})
@@ -46,12 +46,12 @@ def grade_documents(state: RagState) -> RagState:
     """Keep the retrieved chunks that are relevant to the question."""
     docs = state.get("documents", [])
     grading = grade(get_llm(), state, docs) if docs else Grading([], "nothing to grade")
-    graded = [doc for doc, relevant in zip(docs, grading.verdicts, strict=True) if relevant]
-    detail = f"{len(graded)}/{len(docs)} chunks relevant ({grading.how})"
+    detail = f"{len(grading.relevant)}/{len(docs)} chunks relevant ({grading.how})"
     if grading.nothing_near:
         detail += "; nothing in the knowledge base is near the question: no rewrite"
     return {
-        "graded": graded,
+        "documents": grading.relevant,
+        "no_relevant_sources": not grading.relevant,
         "nothing_near": grading.nothing_near,
         "steps": [{"name": "grade_documents", "detail": detail}],
     }
@@ -73,17 +73,11 @@ def route_after_grading(state: RagState) -> str:
     """After grading: rewrite and search again while nothing is relevant and rewrites are left."""
     # No chunk near the question: the topic is not in the knowledge base, and rewording the
     # query does not change that (llama3.2:3b spent 16 rewrites on a Kubernetes question).
-    if state.get("graded") or state.get("nothing_near"):
-        return "finish"
+    if not state["no_relevant_sources"] or state["nothing_near"]:
+        return END
     if state.get("rewrites_used", 0) < config.get_settings().max_rewrites:
         return "rewrite_query"
-    return "finish"
-
-
-def finish(state: RagState) -> RagState:
-    """The subgraph's result: the relevant chunks, or the no-relevant-sources flag."""
-    graded = state.get("graded", [])
-    return {"documents": graded, "no_relevant_sources": not graded}
+    return END
 
 
 def build_rag_graph() -> CompiledStateGraph:
@@ -92,14 +86,10 @@ def build_rag_graph() -> CompiledStateGraph:
     graph.add_node("retrieve", retrieve)
     graph.add_node("grade_documents", grade_documents)
     graph.add_node("rewrite_query", rewrite_query)
-    graph.add_node("finish", finish)
     graph.add_edge(START, "retrieve")
     graph.add_edge("retrieve", "grade_documents")
-    graph.add_conditional_edges(
-        "grade_documents", route_after_grading, {"rewrite_query": "rewrite_query", "finish": "finish"}
-    )
+    graph.add_conditional_edges("grade_documents", route_after_grading, ["rewrite_query", END])
     graph.add_edge("rewrite_query", "retrieve")
-    graph.add_edge("finish", END)
     return graph.compile()
 
 

@@ -10,18 +10,18 @@ import json
 import threading
 import time
 from collections import Counter
-from types import SimpleNamespace
 
 import pytest
 
 from govassist.api.workflow.parsing import Subtasks
+from govassist.core import config
 from govassist.core.timing import TimingAccumulator, use_accumulator
 from tests.support.dummy_llm import DummyLLM
 from tests.support.helpers import DEMO_QUESTION, collect
 
 MAIN_NODES = {
     "decompose",
-    "extract_compliance_params",
+    "request_compliance_check",
     "research_subtask",
     "check_completeness",
     "run_compliance_check",
@@ -279,7 +279,7 @@ def test_decompose_caps_the_subtasks_at_four(monkeypatch, wf, fake_rag):
 
 
 @pytest.mark.parametrize(
-    ("kind", "node"), [("decompose", "decompose"), ("extract_params", "extract_compliance_params")]
+    ("kind", "node"), [("decompose", "decompose"), ("request_compliance_check", "request_compliance_check")]
 )
 def test_an_unreachable_llm_fails_the_node_instead_of_degrading_the_answer(monkeypatch, wf, fake_rag, kind, node):
     llm = ScriptedLLM(**{kind: ConnectionError("Ollama went away")})
@@ -328,29 +328,55 @@ def test_compliance_is_skipped_without_all_three_parameters(wf, fake_rag, questi
     assert state["compliance_params"] == {}
     assert state["compliance_result"] is None
     assert "run_compliance_check" not in _names(state)
-    extract = _steps(state, "extract_compliance_params")
-    assert len(extract) == 1 and extract[0]["status"] == "skipped"
+    request = _steps(state, "request_compliance_check")
+    assert len(request) == 1 and request[0]["status"] == "skipped"
+
+
+def test_compliance_is_skipped_when_the_model_does_not_call_the_tool(monkeypatch, wf, fake_rag):
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check="null"))
+    state = wf.run(DEMO_QUESTION)  # states all three parameters, so the model is asked
+    assert state["compliance_params"] == {} and state["compliance_result"] is None
+    assert "run_compliance_check" not in _names(state)
+    (request,) = _steps(state, "request_compliance_check")
+    assert request["status"] == "skipped" and "did not call the compliance tool" in request["detail"]
 
 
 @pytest.mark.parametrize(
-    "params_output",
+    "arguments",
     [
-        "no json",
+        "{}",
         '{"data_type": "customer_pii", "hosting_region": "mars-north", "model_type": "self_hosted"}',
-        '{"data_type": "customer_pii", "hosting_region": null, "model_type": "self_hosted"}',
+        '{"data_type": "customer_pii", "hosting_region": "", "model_type": "self_hosted"}',
+        '{"data_type": "customer_pii", "model_type": "self_hosted"}',
     ],
 )
-def test_undeterminable_or_invalid_parameters_skip_compliance(monkeypatch, wf, fake_rag, params_output):
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=params_output))
+def test_a_tool_call_with_invalid_arguments_skips_compliance(monkeypatch, wf, fake_rag, arguments):
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=arguments))
     state = wf.run(DEMO_QUESTION)
-    assert state["compliance_params"] == {}
-    assert state["compliance_result"] is None
+    assert state["compliance_params"] == {} and state["compliance_result"] is None
     assert "run_compliance_check" not in _names(state)
+    (request,) = _steps(state, "request_compliance_check")
+    assert request["status"] == "skipped" and "invalid arguments" in request["detail"]
 
 
-def test_valid_parameters_from_the_llm_are_used(monkeypatch, wf, fake_rag):
+def test_the_compliance_tool_is_the_tool_offered_to_the_model(monkeypatch, wf, fake_rag):
+    from govassist.api.compliance.tool import compliance_tool
+
+    offered = []
+
+    class ToolRecordingLLM(DummyLLM):
+        def _complete_tool_call(self, prompt_kind, prompt, tool):
+            offered.append((prompt, tool))
+            return super()._complete_tool_call(prompt_kind, prompt, tool)
+
+    monkeypatch.setattr(wf.nodes, "get_llm", ToolRecordingLLM)
+    wf.run(DEMO_QUESTION)
+    assert offered == [(DEMO_QUESTION, compliance_tool)]
+
+
+def test_the_arguments_of_the_models_tool_call_are_used(monkeypatch, wf, fake_rag):
     raw = '{"data_type": "public", "hosting_region": "eu-west", "model_type": "self_hosted"}'
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=raw))
     state = wf.run(DEMO_QUESTION)
     expected = {"data_type": "public", "hosting_region": "eu-west", "model_type": "self_hosted"}
     assert state["compliance_params"] == {**expected, "scenario": "planned_solution"}
@@ -368,7 +394,7 @@ def test_step_records_have_the_documented_shape_and_order(wf, fake_rag):
     first_seen = list(dict.fromkeys(_names(state)))
     assert first_seen == [
         "decompose",
-        "extract_compliance_params",
+        "request_compliance_check",
         "research_subtask",
         "check_completeness",
         "run_compliance_check",
@@ -383,7 +409,7 @@ def test_timings_cover_nodes_and_llm_calls_per_run(wf, fake_rag):
     with use_accumulator(TimingAccumulator()) as outer:
         state = wf.run(DEMO_QUESTION)
     timings = state["timings"]
-    for stage in MAIN_NODES | {"llm.decompose", "llm.extract_params", "llm.answer"}:
+    for stage in MAIN_NODES | {"llm.decompose", "llm.request_compliance_check", "llm.answer"}:
         assert stage in timings and timings[stage] >= 0
     assert outer.totals() == {}  # each run has its own accumulator
     again = wf.run(DEMO_QUESTION)["timings"]
@@ -424,13 +450,13 @@ def test_stream_yields_one_update_event_per_node_run(wf, fake_rag):
     final = events[-2]["synthesize_answer"]
     assert final["answer"].strip()
     assert "timings" not in final  # the totals come only with run()'s result
-    assert events[-1]["verify_answer"]["verification"]["faithful"] is True
+    assert events[-1]["verify_answer"]["answer_feedback"] is None
 
 
 def test_call_counts_count_llm_calls_and_searches_per_run(wf, fake_rag):
     state = wf.run(DEMO_QUESTION)
     counts = state["call_counts"]
-    assert counts["llm.decompose"] == 1 and counts["llm.extract_params"] == 1 and counts["llm.answer"] == 1
+    assert counts["llm.decompose"] == 1 and counts["llm.request_compliance_check"] == 1 and counts["llm.answer"] == 1
     assert set(counts) == set(state["timings"])  # one count per timed stage
     assert counts["research_subtask"] == len(fake_rag.calls)
 
@@ -515,10 +541,11 @@ def test_no_compliance_check_means_no_rule_evidence(wf, fake_rag, fake_evidence)
 
 
 def test_a_parameter_the_tool_rejects_is_a_failure_of_the_compliance_node(monkeypatch, wf, fake_rag):
-    rejected = {"error": "invalid_parameter", "parameter": "x", "allowed_values": [], "message": "bad"}
-    monkeypatch.setattr(wf.nodes, "compliance_tool", SimpleNamespace(invoke=lambda params: rejected))
+    monkeypatch.setattr(
+        wf.nodes, "checked_arguments", lambda arguments, question: {**DEMO_PARAMS, "data_type": "secret"}
+    )
 
-    with pytest.raises(wf.NodeFailedError, match="invalid_parameter") as failure:
+    with pytest.raises(wf.NodeFailedError, match="data_type") as failure:
         collect(wf.stream(DEMO_QUESTION))
 
     assert failure.value.node == "run_compliance_check"
@@ -568,7 +595,7 @@ def test_a_supported_answer_is_verified_once_and_returned_unchanged(monkeypatch,
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
     assert len(llm.kinds("answer")) == 1
-    assert state["verification"] == {"checked": True, "faithful": True, "unsupported_citations": [], "drafts": 1}
+    assert state["answer_attempts"] == 1 and state["answer_feedback"] is None
     assert state["answer"] == GROUNDED_ANSWER
     assert _steps(state, "verify_answer")[0]["status"] == "done"
 
@@ -583,7 +610,7 @@ def test_an_unsupported_answer_is_rewritten_once_with_the_feedback(monkeypatch, 
     assert "A previous draft was rejected: it cites invented-policy.md, which no search returned" in answers[1]
     assert [s["status"] for s in _steps(state, "verify_answer")] == ["retry", "done"]
     assert "rewritten after verification" in _steps(state, "synthesize_answer")[-1]["detail"]
-    assert state["answer_attempts"] == 2 and state["verification"]["faithful"] is True
+    assert state["answer_attempts"] == 2 and state["answer_feedback"] is None
     assert wf.UNVERIFIED_NOTE not in state["answer"]
 
 
@@ -591,11 +618,10 @@ def test_an_answer_still_unsupported_after_the_rewrite_is_flagged_not_looped(mon
     llm = RecordingLLM(answer=INVENTED_CITATION)
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
-    assert len(llm.kinds("answer")) == wf.MAX_ANSWER_DRAFTS == 2
+    assert len(llm.kinds("answer")) == config.MAX_ANSWER_DRAFTS == 2
     assert [s["status"] for s in _steps(state, "verify_answer")] == ["retry", "failed"]
-    assert state["verification"]["unsupported_citations"] == ["invented-policy.md"]
+    assert state["answer_feedback"] == "it cites invented-policy.md, which no search returned"
     assert state["answer"].endswith(wf.UNVERIFIED_NOTE)
-    assert state["verification"]["faithful"] is False
 
 
 def test_an_answer_that_names_no_source_is_rewritten(monkeypatch, wf, fake_rag):
@@ -611,14 +637,13 @@ def test_naming_the_title_of_a_source_document_counts_as_a_citation(monkeypatch,
     llm = RecordingLLM(answer="As the Data Residency Policy says, customer data stays in the EU.")
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run(SIMPLE_QUESTION)
-    assert len(llm.kinds("answer")) == 1 and state["verification"]["faithful"] is True
+    assert len(llm.kinds("answer")) == 1 and state["answer_feedback"] is None
 
 
 def test_an_answer_that_still_names_no_source_is_flagged(monkeypatch, wf, fake_rag):
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(answer="Customer data stays in the EU."))
     state = wf.run(SIMPLE_QUESTION)
-    expected = {"checked": True, "faithful": False, "unsupported_citations": [], "drafts": 2}
-    assert state["verification"] == expected
+    assert state["answer_attempts"] == 2 and state["answer_feedback"] == "it names none of its sources"
     assert state["answer"].endswith(wf.UNVERIFIED_NOTE)
 
 
@@ -628,7 +653,7 @@ def test_nothing_retrieved_needs_no_answer_call(monkeypatch, wf):
     monkeypatch.setattr(wf.nodes, "get_llm", lambda: llm)
     state = wf.run("Who won the 2022 FIFA World Cup?")
     assert llm.kinds("answer") == []  # a fixed abstention, nothing to invent
-    assert state["verification"]["faithful"] is True
+    assert state["answer_feedback"] is None
     assert state["answer"].startswith(wf.NO_SOURCES_ANSWER) and "Could not answer: " in state["answer"]
     assert state["sources"] == []
     assert "no LLM call" in _steps(state, "synthesize_answer")[0]["detail"]
@@ -641,7 +666,7 @@ def test_verify_answer_off_skips_the_check(monkeypatch, wf, fake_rag):
     state = wf.run(SIMPLE_QUESTION)
     assert len(llm.kinds("answer")) == 1
     assert _steps(state, "verify_answer")[0]["status"] == "skipped"
-    assert state["verification"] == {"checked": False}
+    assert state["answer"] == INVENTED_CITATION
 
 
 def test_verify_answer_is_a_conditional_edge_back_to_synthesis(wf):
@@ -661,14 +686,14 @@ INVENTED = '{"data_type": "public", "hosting_region": "eu-west", "model_type": "
 
 
 def test_parameters_the_question_does_not_state_skip_the_compliance_check(monkeypatch, wf, fake_rag):
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=INVENTED))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=INVENTED))
     state = wf.run("How do I configure a Kubernetes horizontal pod autoscaler?")
     assert state["compliance_params"] == {} and not state["compliance_result"]
-    step = _steps(state, "extract_compliance_params")[0]
+    step = _steps(state, "request_compliance_check")[0]
     assert step["status"] == "skipped"
     unstated = "data_type, hosting_region, model_type"
     assert step["detail"] == f"{unstated} not stated in the question: compliance check skipped"
-    assert "llm.extract_params" not in state["call_counts"]  # nothing to ask the model
+    assert "llm.request_compliance_check" not in state["call_counts"]  # nothing to ask the model
 
 
 @pytest.mark.parametrize(
@@ -686,7 +711,7 @@ def test_us_is_a_hosting_region_only_when_it_names_the_country(wf, question, uns
 
 def test_the_llm_may_map_stated_parameters_to_values(monkeypatch, wf, fake_rag):
     raw = '{"data_type": "customer_pii", "hosting_region": "ap-south", "model_type": "self_hosted"}'
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=raw))
     state = wf.run("May we keep personal data on servers in India with an open-source model we run ourselves?")
     assert state["compliance_params"] == {
         "data_type": "customer_pii",
@@ -702,7 +727,7 @@ def test_an_incident_question_is_checked_against_the_incident_rules(wf, fake_rag
     assert state["compliance_params"]["scenario"] == "incident"
     failed = {r["rule_id"] for r in state["compliance_result"]["results"] if not r["passed"]}
     assert {"IR-01", "IR-02"} <= failed
-    assert "scenario=incident" in _steps(state, "extract_compliance_params")[0]["detail"]
+    assert "scenario=incident" in _steps(state, "request_compliance_check")[0]["detail"]
 
 
 def test_a_plan_question_is_not_checked_against_the_incident_rules(wf, fake_rag):
@@ -713,14 +738,14 @@ def test_a_plan_question_is_not_checked_against_the_incident_rules(wf, fake_rag)
 
 def test_an_incident_the_question_does_not_describe_is_checked_as_a_plan(monkeypatch, wf, fake_rag):
     raw = json.dumps({**DEMO_PARAMS, "model_type": "self_hosted", "scenario": "incident"})
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=raw))
     state = wf.run("Can we process customer data in us-east with a self-hosted model?")
     assert state["compliance_params"]["scenario"] == "planned_solution"
 
 
 def test_an_invalid_scenario_from_the_llm_skips_compliance(monkeypatch, wf, fake_rag):
     raw = json.dumps({**DEMO_PARAMS, "scenario": "audit"})
-    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(extract_params=raw))
+    monkeypatch.setattr(wf.nodes, "get_llm", lambda: ScriptedLLM(request_compliance_check=raw))
     state = wf.run(INCIDENT_QUESTION)
     assert state["compliance_params"] == {} and not state["compliance_result"]
 

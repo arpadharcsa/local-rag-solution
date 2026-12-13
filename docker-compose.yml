@@ -21,7 +21,7 @@ x-hardened: &hardened
   security_opt: ["no-new-privileges:true"]
 
 x-backend-env: &backend-env
-  GOVASSIST_LLM_MODEL: ${GOVASSIST_LLM_MODEL:-llama3.2:3b}
+  GOVASSIST_LLM_MODEL: ${GOVASSIST_LLM_MODEL:-qwen3.5:9b}
   GOVASSIST_OLLAMA_BASE_URL: http://ollama:11434
   GOVASSIST_CHROMA_DIR: /app/.chroma
 
@@ -95,7 +95,7 @@ services:
         condition: service_healthy
     environment:
       OLLAMA_HOST: http://ollama:11434
-    entrypoint: ["ollama", "pull", "${GOVASSIST_LLM_MODEL:-llama3.2:3b}"]
+    entrypoint: ["ollama", "pull", "${GOVASSIST_LLM_MODEL:-qwen3.5:9b}"]
     restart: "no"
 
   # Optional viewer of the evaluation runs that benchmarks/eval writes to .mlflow/.

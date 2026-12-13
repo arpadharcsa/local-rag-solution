@@ -327,7 +327,7 @@ def test_readme_run_guide_has_docker_and_local_commands():
 
 def test_readme_llm_section_explains_install_and_trade_offs():
     llm = _section(_text(README), "LLM setup and trade-offs")
-    assert "ollama pull llama3.2:3b" in llm
+    assert "ollama pull qwen3.5:9b" in llm
     assert "GOVASSIST_OLLAMA_BASE_URL" in llm
     lowered = llm.lower()
     assert "latency" in lowered and "quality" in lowered
@@ -349,7 +349,7 @@ def test_readme_evaluation_numbers_match_the_committed_results():
         row = " | ".join([label, *("–" if pd.isna(value) else f"{value:.2f}" for value in values)])
         assert f"| {row} |" in section, f"README {label} differs from results.csv"
     assert "reports/eval/results.md" in section
-    assert "llama3.2:3b" in section, "README must say which model produced the numbers"
+    assert "qwen3.5:9b" in section, "README must say which model produced the numbers"
 
 
 def _load_test_rows() -> dict[str, dict[str, str]]:

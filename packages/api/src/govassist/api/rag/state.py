@@ -42,8 +42,7 @@ class RagState(TypedDict, total=False):
 
     question: str
     query: str  # the current search query: the question, then each rewrite
-    documents: list[RetrievedChunk]
-    graded: list[RetrievedChunk]
+    documents: list[RetrievedChunk]  # the retrieved chunks; after grading, the relevant ones
     rewrites_used: int
     steps: Annotated[list[RagStep], operator.add]
     no_relevant_sources: bool

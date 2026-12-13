@@ -40,14 +40,14 @@ def test_stream_error_line_raises_with_the_failed_node(monkeypatch):
         monkeypatch,
         lambda request: _ndjson(
             {"type": "update", "node": "decompose", "data": {"subtasks": ["q"]}},
-            {"type": "error", "message": "RuntimeError: boom", "failed_node": "extract_compliance_params"},
+            {"type": "error", "message": "RuntimeError: boom", "failed_node": "request_compliance_check"},
         ),
     )
     events = client.stream("q")
     assert next(events) == {"decompose": {"subtasks": ["q"]}}
     with pytest.raises(client.ApiStreamError, match="RuntimeError: boom") as info:
         next(events)
-    assert info.value.failed_node == "extract_compliance_params"
+    assert info.value.failed_node == "request_compliance_check"
 
 
 def test_stream_cut_short_raises(monkeypatch):

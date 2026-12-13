@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 
 _STEP_LABELS = {
     "decompose": "Decompose",
-    "extract_compliance_params": "Extract compliance parameters",
+    "request_compliance_check": "Request compliance check",
     "research_subtask": "Research sub-task",
     "check_completeness": "Completeness check",
     "run_compliance_check": "Compliance check",
@@ -22,7 +22,7 @@ _STEP_LABELS = {
 _RAG_STEP_LABELS = {"retrieve": "Retrieve", "grade_documents": "Grade", "rewrite_query": "Rewrite query"}
 # (node, status) -> (label, detail or None to keep the step's own detail)
 _RELABELLED = {
-    ("extract_compliance_params", "skipped"): ("Compliance check skipped", "parameters not determinable"),
+    ("request_compliance_check", "skipped"): ("Compliance check skipped", None),
     ("verify_answer", "retry"): ("Answer not supported: rewriting", None),
 }
 

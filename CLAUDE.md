@@ -11,7 +11,7 @@ Agentic RAG Engineering & AI Governance Assistant, a PoC demo.
   Ragas + MLflow (evaluation).
 - Layout: uv workspace, members under `packages/` (namespace package `govassist`):
   `core/` (`govassist.core`: `config`, `timing`, `store`), `ingest/` (`govassist.ingest`: pipeline),
-  `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm/`, `state`, `workflow/`, `rag/`,
+  `api/` (`govassist.api`: `prompts/` (one `.md` system prompt per kind), `llm`, `state`, `workflow/`, `rag/`,
   `compliance/`, `server`),
   `ui/` (`govassist.ui`: Streamlit page + HTTP `client`; imports no backend code). Each member has
   `src/govassist/<name>/`. Root: `data/kb/`, `tests/`, `benchmarks/` (`eval/`, `loadtest/`: need the real

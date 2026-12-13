@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from tests.support.helpers import KB_DIR
 
@@ -114,11 +115,11 @@ def test_only_the_rules_passed_in_are_evaluated():
     from govassist.api.compliance.rules import Rule
     from govassist.api.compliance.tool import Workload, check_compliance
 
-    rule = Rule("T-1", {}, {"model_type": frozenset({"self_hosted"})}, "test rule", "x.md")
+    rule = Rule(**{**VALID_RULE, "when": {}, "require": {"model_type": ["self_hosted"]}})
     result = check_compliance(Workload(**FAILING), [rule])
     assert result == {
         "status": "fail",
-        "results": [{"rule_id": "T-1", "passed": False, "explanation": "test rule", "source": "x.md"}],
+        "results": [{"rule_id": "T-1", "passed": False, "explanation": "test rule", "source": VALID_RULE["source"]}],
     }
 
 
@@ -126,7 +127,7 @@ def test_a_value_a_rule_does_not_allow_fails_it():
     from govassist.api.compliance.rules import Rule
     from govassist.api.compliance.tool import Workload, check_compliance
 
-    eu_west_only = Rule("T-1", {}, {"hosting_region": frozenset({"eu-west"})}, "test rule", "x.md")
+    eu_west_only = Rule(**{**VALID_RULE, "when": {}})
     workload = Workload(**{**PASSING, "hosting_region": "eu-central"})
     assert check_compliance(workload, [eu_west_only])["status"] == "fail"
 
@@ -135,51 +136,29 @@ def test_no_applicable_rule_passes_with_nothing_evaluated():
     from govassist.api.compliance.rules import Rule
     from govassist.api.compliance.tool import Workload, check_compliance
 
-    pii_only = Rule(
-        "T-1", {"data_type": frozenset({"customer_pii"})}, {"hosting_region": frozenset({"eu-west"})}, "", "x.md"
-    )
+    pii_only = Rule(**VALID_RULE)
     assert check_compliance(Workload(**PASSING), [pii_only]) == {"status": "pass", "results": []}
 
 
 # ---- invalid or missing input is rejected clearly -----------------
-@pytest.mark.parametrize("parameter", ["data_type", "hosting_region", "model_type"])
+@pytest.mark.parametrize("parameter", ["data_type", "hosting_region", "model_type", "scenario"])
 @pytest.mark.parametrize("value", ["mars-north", None, ""])
-def test_invalid_or_missing_parameter_returns_validation_error(tool, parameter, value):
-    result = tool.invoke({**PASSING, parameter: value})
-    assert result["error"] == "invalid_parameter"
-    assert result["parameter"] == parameter
-    assert result["allowed_values"] == ALLOWED[parameter]
-    assert "status" not in result and "results" not in result
+def test_an_unsupported_value_is_refused_with_the_allowed_ones(tool, parameter, value):
+    with pytest.raises(ValidationError) as refusal:
+        tool.invoke({**PASSING, parameter: value})
+
+    (error,) = refusal.value.errors()
+    assert error["loc"] == (parameter,)
+    assert all(allowed in error["msg"] for allowed in ALLOWED[parameter])
 
 
 @pytest.mark.parametrize("parameter", ["data_type", "hosting_region", "model_type"])
-def test_parameter_left_out_of_a_tool_call_returns_validation_error(tool, parameter):
-    params = {k: v for k, v in PASSING.items() if k != parameter}
-    result = tool.invoke(params)
-    assert result["error"] == "invalid_parameter"
-    assert result["parameter"] == parameter
-    assert result["allowed_values"] == ALLOWED[parameter]
-    assert "status" not in result
+def test_a_parameter_left_out_of_a_tool_call_is_refused(tool, parameter):
+    with pytest.raises(ValidationError) as refusal:
+        tool.invoke({name: value for name, value in PASSING.items() if name != parameter})
 
-
-def test_unsupported_scenario_returns_validation_error(tool):
-    result = tool.invoke({**PASSING, "scenario": "audit"})
-    assert result["error"] == "invalid_parameter"
-    assert result["parameter"] == "scenario"
-    assert result["allowed_values"] == ALLOWED["scenario"]
-    assert "status" not in result
-
-
-def test_first_invalid_parameter_is_the_one_reported(tool):
-    result = tool.invoke({"data_type": "secret", "hosting_region": "mars-north", "model_type": "self_hosted"})
-    assert result["parameter"] == "data_type"
-
-
-def test_validation_error_message_names_parameter_and_allowed_values(tool):
-    result = tool.invoke({"data_type": "customer_pii", "hosting_region": "mars-north", "model_type": "self_hosted"})
-    assert "hosting_region" in result["message"]
-    for value in ALLOWED["hosting_region"]:
-        assert value in result["message"]
+    (error,) = refusal.value.errors()
+    assert error["loc"] == (parameter,) and error["type"] == "missing"
 
 
 # ---- determinism and LangChain tool --------------------------
@@ -208,7 +187,7 @@ def test_tool_works_through_langchain_invoke(check, tool):
 def test_shipped_rules_file_has_8_to_12_valid_rules():
     from govassist.api.compliance.rules import load_rules
 
-    rules = load_rules()  # raises RulesFileError on any malformed rule
+    rules = load_rules()  # raises ValidationError on any malformed rule
     assert 8 <= len(rules) <= 12
     assert {"DR-01", "AI-03", "SEC-02"} <= {rule.id for rule in rules}
     assert all(rule.explanation.strip() for rule in rules)
@@ -226,32 +205,33 @@ def test_a_valid_rules_file_loads_as_rules(tmp_path):
 
     (rule,) = load_rules(_write_rules(tmp_path, VALID_RULE))
     assert rule.id == "T-1"
-    assert rule.when == {"data_type": frozenset({"customer_pii"})}
-    assert rule.require == {"hosting_region": frozenset({"eu-west"})}
+    assert rule.when.data_type == {"customer_pii"} and rule.require.hosting_region == {"eu-west"}
+    assert rule.require.data_type == set(ALLOWED["data_type"])  # a field it does not list is not constrained
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"when": {"hosting_regon": ["eu-west"]}}, "unknown field 'hosting_regon'"),
-        ({"require": {"hosting_region": ["eu_west"]}}, "unknown value(s) ['eu_west']"),
-        ({"require": {"hosting_region": []}}, "must be a non-empty list"),
+        ({"when": {"hosting_regon": ["eu-west"]}}, "rules.0.when.hosting_regon"),
+        ({"require": {"hosting_region": ["eu_west"]}}, "input_value='eu_west'"),
+        ({"require": {"hosting_region": []}}, "should have at least 1 item"),
+        ({"require": {"hosting_region": None}}, "should be a valid frozenset"),
         ({"require": {}}, "checks nothing"),
-        ({"when": ["customer_pii"]}, "must be a mapping"),
-        ({"severity": "high"}, "exactly the keys"),
+        ({"when": ["customer_pii"]}, "rules.0.when"),
+        ({"severity": "high"}, "rules.0.severity"),
     ],
 )
 def test_a_malformed_rule_is_refused_with_its_problem(tmp_path, change, message):
-    from govassist.api.compliance.rules import RulesFileError, load_rules
+    from govassist.api.compliance.rules import load_rules
 
-    with pytest.raises(RulesFileError, match=re.escape(message)):
+    with pytest.raises(ValidationError, match=re.escape(message)):
         load_rules(_write_rules(tmp_path, {**VALID_RULE, **change}))
 
 
 def test_a_duplicate_rule_id_is_refused(tmp_path):
-    from govassist.api.compliance.rules import RulesFileError, load_rules
+    from govassist.api.compliance.rules import load_rules
 
-    with pytest.raises(RulesFileError, match="T-1: duplicate rule id"):
+    with pytest.raises(ValidationError, match="duplicate rule id: T-1"):
         load_rules(_write_rules(tmp_path, VALID_RULE, VALID_RULE))
 
 

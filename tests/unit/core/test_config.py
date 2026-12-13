@@ -43,7 +43,7 @@ def test_a_valid_value_is_read(monkeypatch, name, raw, field, expected):
     [
         ("GOVASSIST_MAX_REWRITES", "max_rewrites", 2),
         ("GOVASSIST_LLM_REQUEST_TIMEOUT", "llm_request_timeout", 120.0),
-        ("GOVASSIST_LLM_MODEL", "llm_model", "llama3.2:3b"),
+        ("GOVASSIST_LLM_MODEL", "llm_model", "qwen3.5:9b"),
     ],
 )
 def test_an_unset_value_reads_as_the_default(monkeypatch, name, field, expected):

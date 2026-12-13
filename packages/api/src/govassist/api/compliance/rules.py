@@ -12,102 +12,74 @@ It passes when every ``require`` field has one of its listed values. Listing wha
 allowed rather than what is forbidden makes the check fail closed: a value added to the
 vocabulary below fails every rule that constrains its field until a rule allows it.
 
-:func:`load_rules` checks the file against the vocabulary and raises
-:class:`RulesFileError` on the first problem, so a broken file stops the API at startup
-instead of silently never matching.
+:func:`load_rules` validates the file against these models, so a broken file stops the API at
+startup instead of silently never matching.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DataType = Literal["public", "internal", "customer_pii"]
 HostingRegion = Literal["eu-west", "eu-central", "us-east", "ap-south"]
 ModelType = Literal["self_hosted", "third_party_api"]
 Scenario = Literal["planned_solution", "incident"]
 
-# field -> its allowed values: the vocabulary rules and workloads are written in
-ALLOWED_VALUES: dict[str, list[str]] = {
-    "data_type": list(get_args(DataType)),
-    "hosting_region": list(get_args(HostingRegion)),
-    "model_type": list(get_args(ModelType)),
-    "scenario": list(get_args(Scenario)),
-}
 RULES_PATH = Path(__file__).with_name("rules.yaml")
-RULE_KEYS = {"id", "when", "require", "explanation", "source"}
-
-Matcher = Mapping[str, frozenset[str]]
 
 
-class RulesFileError(ValueError):
-    """The rules file is malformed; the message names the rule and the problem."""
+class Conditions(BaseModel):
+    """The values a rule lists per workload field; a field it does not list may have any value."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    data_type: frozenset[DataType] = Field(frozenset(get_args(DataType)), min_length=1)
+    hosting_region: frozenset[HostingRegion] = Field(frozenset(get_args(HostingRegion)), min_length=1)
+    model_type: frozenset[ModelType] = Field(frozenset(get_args(ModelType)), min_length=1)
+    scenario: frozenset[Scenario] = Field(frozenset(get_args(Scenario)), min_length=1)
 
 
-@dataclass(frozen=True)
-class Rule:
+class Rule(BaseModel):
     """One governance rule: workloads matching ``when`` must match ``require``."""
 
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     id: str
-    when: Matcher
-    require: Matcher
+    when: Conditions
+    require: Conditions
     explanation: str
     source: str
 
-
-def _matcher(rule_id: str, key: str, raw: object) -> dict[str, frozenset[str]]:
-    if not isinstance(raw, dict):
-        raise RulesFileError(f"{rule_id}: '{key}' must be a mapping of field -> values")
-    matcher: dict[str, frozenset[str]] = {}
-    for field, values in raw.items():
-        if field not in ALLOWED_VALUES:
-            raise RulesFileError(f"{rule_id}: unknown field '{field}' in '{key}'")
-        if not isinstance(values, list) or not values:
-            raise RulesFileError(f"{rule_id}: '{key}.{field}' must be a non-empty list")
-        unknown = sorted(set(values) - set(ALLOWED_VALUES[field]))
-        if unknown:
-            raise RulesFileError(f"{rule_id}: unknown value(s) {unknown} in '{key}.{field}'")
-        matcher[field] = frozenset(values)
-    return matcher
+    @model_validator(mode="after")
+    def _requires_something(self) -> Rule:
+        if not self.require.model_fields_set:
+            raise ValueError(f"{self.id}: 'require' is empty, so the rule checks nothing")
+        return self
 
 
-def _rule(raw: object) -> Rule:
-    if not isinstance(raw, dict) or set(raw) != RULE_KEYS:
-        raise RulesFileError(f"every rule needs exactly the keys {sorted(RULE_KEYS)}: {raw!r}")
-    rule_id = str(raw["id"])
-    require = _matcher(rule_id, "require", raw["require"])
-    if not require:
-        raise RulesFileError(f"{rule_id}: 'require' is empty, so the rule checks nothing")
-    return Rule(
-        id=rule_id,
-        when=_matcher(rule_id, "when", raw["when"]),
-        require=require,
-        explanation=str(raw["explanation"]),
-        source=str(raw["source"]),
-    )
+class RulesFile(BaseModel):
+    """The content of ``rules.yaml``."""
+
+    rules: tuple[Rule, ...]
+
+    @model_validator(mode="after")
+    def _ids_are_unique(self) -> RulesFile:
+        ids = [rule.id for rule in self.rules]
+        duplicates = sorted({rule_id for rule_id in ids if ids.count(rule_id) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate rule id: {', '.join(duplicates)}")
+        return self
 
 
 @lru_cache
 def load_rules(path: Path = RULES_PATH) -> tuple[Rule, ...]:
-    """The validated rules of ``path`` (default: the shipped ``rules.yaml``), read once per path.
+    """The rules of ``path`` (default: the shipped ``rules.yaml``), read once per path.
 
-    Raises:
-        RulesFileError: a rule has missing or extra keys, an unknown field or value, an
-            empty ``require``, or an id another rule already uses.
-
+    Raises ``pydantic.ValidationError``, which names the position and the problem, for a malformed file.
     """
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
-        raise RulesFileError(f"{path.name}: expected a top-level 'rules' list")
-    rules = tuple(_rule(raw) for raw in data["rules"])
-    seen: set[str] = set()
-    for rule in rules:
-        if rule.id in seen:
-            raise RulesFileError(f"{rule.id}: duplicate rule id")
-        seen.add(rule.id)
-    return rules
+    return RulesFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8"))).rules

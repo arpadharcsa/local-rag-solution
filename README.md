@@ -41,21 +41,21 @@ The knowledge base is 19 self-written Markdown documents in `data/kb/` (7 ADRs, 
 A plain retrieve-then-answer pipeline fails this problem in specific ways, and each
 agentic step exists for one of them. The ablation runs the 19 evaluation questions with
 one step switched off at a time (`python -m benchmarks.eval.run_eval --ablation`;
-[reports/eval/ablation.md](reports/eval/ablation.md), with `llama3.2:3b`):
+[reports/eval/ablation.md](reports/eval/ablation.md), with `qwen3.5:9b`):
 
 | Plain RAG failure | Agentic step | Full workflow → step switched off |
 |---|---|---|
-| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | context recall 0.97 → 0.89; on multi-topic questions 1.00 → 0.83 |
-| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | context recall on compliance questions 0.88 → 0.67 |
-| The answer names no source, or cites a file no search returned | `verify_answer` (citation check; rewrite once) | not visible in these metrics; it made the model rewrite one draft that named no source (Q09) |
-| A weak search result is answered anyway | relevance grading, query rewrites, explicit "could not answer" | rewrites off: no change (0.97) |
-| All of the above | all off: retrieve, grade, answer | context recall 0.97 → 0.77, on compliance questions 0.88 → 0.33; 1.9 instead of 3.9 LLM calls, 5.0 instead of 7.4 s per question |
+| One search over a multi-topic question returns chunks for whichever topic dominates the embedding | `decompose` + one parallel `research_subtask` per sub-task | context recall 1.00 → 0.85; on multi-topic questions 1.00 → 0.75 |
+| A compliance answer cites what the question mentions, not the policies the verdict rests on | deterministic compliance tool + `collect_rule_evidence` | context recall on compliance questions 1.00 → 0.79 |
+| The answer names no source, or cites a file no search returned | `verify_answer` (citation check; rewrite once) | no change: every draft of the full workflow passed the check, so nothing was rewritten |
+| A weak search result is answered anyway | relevance grading, query rewrites, explicit "could not answer" | rewrites off: no change (1.00) |
+| All of the above | all off: retrieve, grade, answer | context recall 1.00 → 0.74, on compliance questions 1.00 → 0.33; 2.0 instead of 3.6 LLM calls, 15 instead of 21 s per question |
 
 Decomposition and tool-driven retrieval carry the measurable gain: the answer is written from the
 right documents. Query rewrites do not change the result on this knowledge base, because the first
 search nearly always finds something relevant. They cost nothing unless they fire, so they stay on
 for the cases where it does not. The gain does not show in the semantic similarity of the answers,
-which is slightly higher for plain RAG (0.78 against 0.75); see
+which is 0.78 with and without the agentic steps; see
 [Evaluation results](#evaluation-results) for why.
 
 ## Architecture
@@ -110,7 +110,7 @@ config:
 graph TD;
 	__start__([<p>__start__</p>]):::first
 	decompose(decompose)
-	extract_compliance_params(extract_compliance_params)
+	request_compliance_check(request_compliance_check)
 	research_subtask(research_subtask)
 	check_completeness(check_completeness)
 	run_compliance_check(run_compliance_check)
@@ -122,8 +122,8 @@ graph TD;
 	check_completeness -.-> run_compliance_check;
 	check_completeness -.-> synthesize_answer;
 	collect_rule_evidence --> synthesize_answer;
-	decompose --> extract_compliance_params;
-	extract_compliance_params -.-> research_subtask;
+	decompose --> request_compliance_check;
+	request_compliance_check -.-> research_subtask;
 	research_subtask --> check_completeness;
 	run_compliance_check --> collect_rule_evidence;
 	synthesize_answer --> verify_answer;
@@ -137,10 +137,10 @@ graph TD;
 | Node | What it does |
 |---|---|
 | `decompose` | Asks the LLM for a JSON list of 1-4 sub-tasks; an answer that is not a usable list falls back to one sub-task. An unreachable LLM fails the run. |
-| `extract_compliance_params` | Extracts `data_type`, `hosting_region`, `model_type` and the scenario; sets them only when all three are determinable. A question that does not mention all three skips the LLM call. |
+| `request_compliance_check` | Offers the compliance tool to the LLM (`bind_tools`): the model calls it or not, and chooses the arguments (`data_type`, `hosting_region`, `model_type`, `scenario`). Invalid arguments skip the check. A question that does not mention data, region and model skips the LLM call. |
 | `research_subtask` | One parallel branch per sub-task (map-reduce with `Send`): runs the RAG subgraph for its sub-task. Branches write only their own entry of `results` (merge reducer). |
-| `check_completeness` | Joins the branches and writes the sub-tasks with no relevant sources to `unanswered`, which the answer reports. Conditional edge: on to the compliance check, or straight to synthesis when there are no parameters. |
-| `run_compliance_check` | Calls the compliance tool and logs the verdict as a step. |
+| `check_completeness` | Joins the branches and writes the sub-tasks with no relevant sources to `unanswered`, which the answer reports. Conditional edge: on to the compliance check, or straight to synthesis when the model did not request it. |
+| `run_compliance_check` | Runs the tool call the model requested and logs the verdict as a step. |
 | `collect_rule_evidence` | Tool output drives retrieval: for each document an evaluated rule comes from, searches only that document (Chroma `where` filter) with the rules' explanations, so the answer quotes and cites the policy text behind the verdict. |
 | `synthesize_answer` | Writes the answer from the sub-task results, the verdict and its rule evidence, lists unanswerable sub-tasks explicitly, and builds the de-duplicated sources. On a rewrite it adds the verifier's feedback to the prompt. |
 | `verify_answer` | Grounding check before the answer is returned. The answer must name at least one of its sources (file or document title), and every file it cites must be one the searches returned. Conditional edge: an unsupported draft goes back to `synthesize_answer` once with the reason; if the rewrite is still unsupported, the answer is returned with a visible "could not confirm" note. `GOVASSIST_VERIFY_ANSWER=off` skips the node. |
@@ -152,7 +152,7 @@ research row lists the RAG subgraph's own retrieve / grade / rewrite steps, kept
 `results[i]["rag_steps"]`). The
 state keys the UI, the evaluation and the load test read are `answer`, `steps`
 (`{name, detail, status, duration}`), `sources` (`"file - section"` plus `doc_type`),
-`compliance_result` (`null` when the check was skipped), `unanswered`, `rule_evidence` and `verification` (`{checked, faithful, unsupported_citations, drafts}`).
+`compliance_result` (`null` when the check was skipped), `unanswered` and `rule_evidence`.
 
 ### RAG subgraph contract
 
@@ -166,7 +166,7 @@ not part of the 8 above, and it runs on its own:
   section}`, `distance`), `rewrites_used` (0-2), `steps` (`[{name, detail}]`) and
   `no_relevant_sources` (bool; when true `documents` is empty).
 - **Grading:** one LLM call grades all retrieved chunks and returns a JSON
-  list of yes/no (an unparseable reply falls back to one call per chunk). Before that, a chunk whose cosine
+  list of yes/no (an unusable reply keeps all the chunks it was asked about). Before that, a chunk whose cosine
   distance to the question is above `GOVASSIST_GRADE_MAX_DISTANCE` (0.75) is irrelevant without an
   LLM call, so an off-topic question costs no grading call at all. The cap is loose on
   purpose: the farthest relevant chunk in the evaluation set is at 0.62, the off-topic
@@ -188,16 +188,18 @@ not part of the 8 above, and it runs on its own:
    file. The rules in `govassist/api/compliance/rules.yaml` are allow-lists (`when` a workload
    matches, `require` these values; data only, no `eval`), so anything a rule does not
    allow fails. `load_rules()` validates the file when the API starts and refuses a
-   malformed one. The workflow calls the check through the LangChain tool `compliance_tool`,
-   which takes the parameters as strings; an invalid or missing one returns `{error:
-   "invalid_parameter", parameter, allowed_values}` instead of a verdict. The workflow only
-   passes validated values, so it treats that answer as a programming error and fails.
+   malformed one. The LLM calls the check through the LangChain tool `compliance_tool`: it reads
+   the tool's description and argument schema and answers with a call, which the workflow
+   validates and runs.
 
 These are the two tools of the workflow, both LangChain tools (`search_knowledge_base` and
-`check_compliance`); the second one is not retrieval. The graph decides when each one
-runs; the model does not pick tools. Tool selection by a 3B model is unreliable, and a
-compliance verdict has to be repeatable. What the model decides is the input: the sub-tasks,
-the compliance parameters, the relevance of each chunk and the rewritten queries.
+`check_compliance`); the second one is not retrieval. The model requests the compliance check
+through a tool call; retrieval runs for every sub-task, so there the model decides the input only:
+the sub-tasks and the rewritten queries.
+
+Two checks in code limit the tool call, because a small model such as `llama3.2:3b` calls a tool it is
+offered for almost any question, with invented arguments. They also save an LLM call: the tool is offered only when the question mentions data, a
+region and a model, and an `incident` scenario counts only with incident wording.
 
 ### Data integration
 
@@ -236,7 +238,7 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
   recursion limit.
 - **A deterministic compliance engine, not LLM judgement.** The verdict must be
   repeatable and citeable: the same parameters always give the same verdict, and each
-  rule names the policy file it comes from. The LLM only extracts the parameters.
+  rule names the policy file it comes from. The LLM requests the check and chooses its arguments.
 - **Three deployables from one uv workspace.** Ingestion, backend and frontend have
   different lifecycles and dependencies: ingestion runs when the knowledge base changes,
   the API serves questions, and the UI needs neither torch nor Chroma (its image is a
@@ -258,7 +260,7 @@ knowledge base is picked up then; in a running stack, run `docker compose run --
 - **No database server.** Chroma is persisted to a folder (a volume in compose). Fewer
   moving parts for a PoC; the cost is that concurrent requests to the API share one Chroma
   client and one LLM between threads.
-- **Built-in timing.** The `workflow_node` decorator times every node, `timed` wraps the search
+- **Built-in timing.** The `workflow_node` decorator times every node, `measure` wraps the search
   tool, and the LLM client records each call by kind. The UI shows the durations and the load test
   derives its bottleneck from the same numbers.
 - **No runtime network calls** apart from the local Ollama: the embedding model is baked
@@ -276,7 +278,7 @@ target each), two run the pinned `ollama/ollama` image, and an optional one show
 | Service | Image | What it does |
 |---|---|---|
 | `ollama` | `ollama/ollama` | The local LLM server on `:11434` (compose network only), models in the `ollama_data` volume |
-| `ollama-pull` | `ollama/ollama` | One-shot job: pulls `GOVASSIST_LLM_MODEL` (default `llama3.2:3b`, about 2 GB) into `ollama`, then exits |
+| `ollama-pull` | `ollama/ollama` | One-shot job: pulls `GOVASSIST_LLM_MODEL` (default `qwen3.5:9b`, about 6.6 GB) into `ollama`, then exits |
 | `ingest` | target `ingest` | One-shot job: builds or updates the index in the `chroma_data` volume from `data/kb`, then exits |
 | `api` | target `api` | FastAPI backend on `:8000` (compose network only): workflow, RAG subgraph, compliance tool |
 | `ui` | target `ui` | Streamlit frontend on <http://localhost:8501>; talks to the API at `GOVASSIST_API_URL` |
@@ -369,7 +371,7 @@ To add a dependency: `uv add --package govassist-api <name>` (or `govassist-core
 ## LLM setup and trade-offs
 
 The app runs on a local model served by Ollama. `GOVASSIST_LLM_MODEL` names the model (default
-`llama3.2:3b`) and `GOVASSIST_OLLAMA_BASE_URL` its address: in compose always the stack's own
+`qwen3.5:9b`) and `GOVASSIST_OLLAMA_BASE_URL` its address: in compose always the stack's own
 `http://ollama:11434`, locally `http://localhost:11434` by default. If Ollama is
 unreachable or the model is not pulled, `GET /llm` answers 503 with the reason, the UI
 shows "LLM: unavailable", and questions fail with that error. The API probes Ollama again
@@ -380,27 +382,45 @@ For local development with uv (compose brings its own Ollama), install the model
 ```bash
 # macOS: brew install ollama   ·   Linux: curl -fsSL https://ollama.com/install.sh | sh
 OLLAMA_NUM_PARALLEL=4 ollama serve   # 4 parallel requests (default 1; see the load test)
-ollama pull llama3.2:3b         # about 2 GB
+ollama pull qwen3.5:9b               # about 6.6 GB
 ```
 
-Trade-offs of `llama3.2:3b`:
+Trade-offs of `qwen3.5:9b`:
 
-| | `llama3.2:3b` on Ollama |
+| | `qwen3.5:9b` on Ollama |
 |---|---|
-| Answer quality | Real natural-language answers and decomposition; LLM relevance grading. A 3B model can still miss details, paraphrase away key terms, and cannot judge its own answers (see Evaluation). |
-| Latency | About 8 s median per question for one user on an Apple M4 (12 s at 2 concurrent users; see the load test). About 4 LLM calls per question; the answer is the longest. Measured with Ollama running natively; the `ollama` container in compose has no GPU on a Mac, so expect slower answers there. |
-| Needs | Ollama running, the model pulled, about 4 GB RAM free. |
+| Answer quality | The best of the three models compared below: it finds every expected document and cites fewer unneeded ones. It can still state something wrong about a real source, and no step checks that (see [Limitations](#limitations)). |
+| Latency | About 23 s median per question for one user on an Apple M4, up to 81 s for a compliance question (mean 38 s at 2 concurrent users; see the load test). About 4 LLM calls per question; the answer is the longest. Measured with Ollama running natively. The `ollama` container in compose has no GPU on a Mac: there a simple question took about 1 minute and the demo question 2.5 minutes. |
+| Needs | Ollama 0.30 or later running, the model pulled, about 8 GB RAM free. |
 | Cost, network | $0; only `localhost:11434`, no API key. |
 
-Every answer the code reads (sub-tasks, compliance parameters, relevance verdicts)
-is a structured call: `ChatOllama.with_structured_output(..., method="json_schema")` hands a
-pydantic schema to Ollama, which constrains the output to it, so no JSON is fished out of free
-text. Each schema is the format its prompt already asks for (a JSON list, a JSON object, one
-word): wrapping the batch verdicts in a JSON object made `llama3.2:3b` grade a fifth fewer chunks
-relevant and trigger needless query rewrites. With the matching formats the evaluation scores
-are unchanged.
+Why this model: the same 19 evaluation questions, prompts and machine, one run per model. All three got every
+verdict and every abstention right.
 
-The compliance verdict never comes from the LLM: the same parameters always give the same verdict.
+| Model | Download | Context recall | Context precision | Semantic similarity | Seconds per question |
+|---|---|---|---|---|---|
+| `llama3.2:3b` | 2 GB | 0.97 | 0.67 | 0.76 | 9.0 |
+| `qwen3.5:4b` | 3.3 GB | 1.00 | 0.76 | 0.77 | 17.6 |
+| `qwen3.5:9b` (default) | 6.6 GB | 1.00 | 0.78 | 0.78 | 24.6 |
+
+They differ most in when they call the compliance tool. `llama3.2:3b` also calls it for nearly every general
+question that mentions data, a region and a model; `qwen3.5:4b` sometimes skips a setup that needs the
+check; `qwen3.5:9b` did neither often (see [Limitations](#limitations)). If speed matters more, for example in
+compose on a Mac, set `GOVASSIST_LLM_MODEL=llama3.2:3b`: it is about three times as fast and needs about 4 GB RAM.
+
+Qwen 3.5 can write out its reasoning before it answers. The client switches that off (`reasoning=False`),
+because the reasoning would use up the output limit of each call before the answer starts.
+
+The other answers the code reads (sub-tasks, relevance verdicts) are structured calls:
+`ChatOllama.with_structured_output(..., method="json_schema")` hands a pydantic schema to Ollama,
+which constrains the output to it, so no JSON is fished out of free text. Each schema is the format
+its prompt already asks for (a JSON list): wrapping the batch verdicts in a JSON object made
+`llama3.2:3b` grade a fifth fewer chunks relevant and trigger needless query rewrites. With the
+matching formats the evaluation scores are unchanged.
+
+The compliance check is a tool call (`ChatOllama.bind_tools`), so `GOVASSIST_LLM_MODEL` must name a
+model that supports tools. Ollama does not constrain a tool call to its schema, so the workflow validates
+the arguments. The verdict never comes from the LLM: the same arguments always give the same verdict.
 
 ### Configuration
 
@@ -430,7 +450,8 @@ step off at a time; leave them on:
 `workflow.run`. Full report: [reports/eval/results.md](reports/eval/results.md) (and `reports/eval/results.csv`).
 
 [Ragas](https://docs.ragas.io) supplies the metrics and MLflow runs the questions, averages the scores and
-stores them. No metric calls an LLM: paid judges are out of scope, and `llama3.2:3b` cannot judge (see below).
+stores them. No metric calls an LLM: paid judges are out of scope, and the one small local model tried
+as a judge, `llama3.2:3b`, was not reliable (see below).
 
 | Metric | What it measures | Questions |
 |---|---|---|
@@ -446,36 +467,39 @@ How to read the semantic similarity:
 
 - It accepts an answer in other words, but **it does not check facts**: a reference answer with "30 days"
   changed to "60 days" still scores 0.99 against the original.
-- It drops as answers get longer than the reference (about 35 words). Plain RAG writes 134 words per
-  answer and scores 0.78; the full workflow writes 195, covering more documents, and scores 0.75. Use it
+- It drops as answers get longer than the reference (about 35 words). Plain RAG writes 114 words per
+  answer and the full workflow 157, covering more documents; both score 0.78. Use it
   to notice a change between two versions of the same workflow, not to rank different ones.
 - The embedding model reads 256 tokens, so the end of a longer answer is not scored.
 
 Committed run, 19 questions, 0 failed: [reports/eval/results.md](reports/eval/results.md) with
-**`llama3.2:3b`** on Ollama (an Apple M4):
+**`qwen3.5:9b`** on Ollama (an Apple M4):
 
 | | all | single-topic | multi-topic | compliance |
 |---|---|---|---|---|
-| Context recall | 0.97 | 1.00 | 1.00 | 0.88 |
-| Context precision | 0.67 | 0.61 | 0.89 | 0.42 |
-| Semantic similarity | 0.75 | 0.76 | 0.78 | 0.71 |
+| Context recall | 1.00 | 1.00 | 1.00 | 1.00 |
+| Context precision | 0.78 | 0.81 | 0.94 | 0.50 |
+| Semantic similarity | 0.78 | 0.81 | 0.79 | 0.71 |
 | Verdict correct | 1.00 | – | – | 1.00 |
 | Abstention correct | 1.00 | 1.00 | 1.00 | 1.00 |
-| Seconds per question | 7.83 | 7.57 | 8.49 | 11.76 |
+| Seconds per question | 25.80 | 16.54 | 26.34 | 55.37 |
 
-Conclusions:
+Conclusions (some describe what an earlier default, `llama3.2:3b`, did; the safeguards they led to are still in place):
 
-- **Retrieval finds the right documents.** The workflow cites 0.97 of the expected files; the one
-  it misses is the EU-hosting ADR in Q16. Precision is lowest for compliance questions (0.42), because
-  the workflow adds a document for every evaluated rule, and only the main ones are expected.
+- **Retrieval finds the right documents.** The workflow cites every expected file. Precision is
+  lowest for compliance questions (0.50), because the workflow adds a document for every evaluated
+  rule, and only the main ones are expected.
 - **Decomposition is what makes multi-document questions work.** One search over the
-  whole question finds 0.83 of the expected files; splitting it into sub-tasks finds all
+  whole question finds 0.75 of the expected files; splitting it into sub-tasks finds all
   of them ([reports/eval/ablation.md](reports/eval/ablation.md)).
 - **Tool output should drive retrieval.** Compliance questions retrieve by their wording
   and find only 0.33 of the policies their verdict rests on (plain RAG). The full workflow, which also
-  searches the documents behind each evaluated rule (`collect_rule_evidence`), finds 0.88.
-- **The verdict is only as good as the extracted parameters.** The rules are deterministic, but
-  the LLM reads the parameters. Adding the `scenario` field to the `extract_params` prompt made
+  searches the documents behind each evaluated rule (`collect_rule_evidence`), finds all of them.
+- **A prompt is tuned to one model.** With the tool-call prompt written for `llama3.2:3b`, `qwen3.5:9b`
+  called the compliance tool for none of the 4 compliance questions. The prompt now describes when a
+  check is needed instead of warning against calls. Rerun the evaluation after changing the model too.
+- **The verdict is only as good as the tool call's arguments.** The rules are deterministic, but
+  the LLM chooses the arguments. Adding the `scenario` field to an earlier version of the prompt made
   `llama3.2:3b` read "customer-data chatbot" as internal data, so the demo question was no
   longer checked against DR-01. Rerunning this evaluation caught it, and the prompt now says
   what counts as customer data. This is why the evaluation is rerun after every prompt change.
@@ -490,7 +514,7 @@ Conclusions:
   parameters (public data, eu-west, third-party API); the tool then judged a plan nobody
   described, and the answer gave "general guidance" instead of abstaining. A parameter
   now counts only when the question mentions it, and all 3 out-of-scope questions
-  abstain (under 3 s each, no answer call).
+  abstain (2 to 7 s each, no answer call).
 - **A 3B model cannot judge faithfulness.** On 9 calibration answers an LLM-judge prompt said
   "no" to 8-9, correct abstentions included, and a variant that lists unsupported statements
   flagged supported ones. The judge was removed: `verify_answer` is a deterministic citation
@@ -504,8 +528,8 @@ from the evaluation questions (seed 42), 2 concurrent users, no pause between qu
 loads the embedding model and the index when it starts; send one question first, so that Ollama has
 loaded the LLM too.
 
-Committed run with `llama3.2:3b`, `OLLAMA_NUM_PARALLEL=4`, on an Apple M4 (24 GB): 100 requests, 0 failures,
-0.17 requests/s; latency mean 12.1 s, p50 12.0 s, p95 29.0 s, max 34.7 s (Locust rounds percentiles to two
+Committed run with `qwen3.5:9b`, `OLLAMA_NUM_PARALLEL=4`, on an Apple M4 (24 GB): 100 requests, 0 failures,
+0.05 requests/s; latency mean 38.2 s, p50 34.0 s, p95 88.0 s, max 103.4 s (Locust rounds percentiles to two
 digits). Main bottleneck: **LLM: `answer`**.
 
 Locust writes [reports/loadtest/report.html](reports/loadtest/report.html) (tables and charts; download it
@@ -513,46 +537,52 @@ and open it in a browser) and [reports/loadtest/report_stats.csv](reports/loadte
 `LLM` and `search` rows are the calls inside the `/ask` requests, from the timings the API returns. They are
 not counted as requests in the "Aggregated" row or the charts. Per question:
 
-| Call | Calls / question | Seconds / question | Share of mean latency (12.1 s) |
+| Call | Calls / question | Seconds / question | Share of mean latency (38.2 s) |
 |---|---|---|---|
-| LLM: `answer` | 0.9 | 8.94 | 74% |
-| LLM: `grade_batch` | 1.8 | 2.39 | 20% |
-| LLM: `decompose` | 1.0 | 1.34 | 11% |
-| LLM: `extract_params` | 0.2 | 0.37 | 3% |
-| search: `retrieval` | 2.9 | 0.29 | 2% |
-| LLM: `rewrite` | 0.1 | 0.08 | 1% |
+| LLM: `answer` | 0.8 | 18.58 | 49% |
+| LLM: `grade_batch` | 1.4 | 10.41 | 27% |
+| LLM: `decompose` | 1.0 | 9.89 | 26% |
+| LLM: `request_compliance_check` | 0.2 | 2.22 | 6% |
+| search: `retrieval` | 2.3 | 0.42 | 1% |
+| LLM: `rewrite` | 0.1 | 0.18 | 0.5% |
 
 Sub-tasks run in parallel and their calls are added up, so the shares exceed 100% in total.
 
 Bottleneck analysis:
 
-- Writing the answer is the cost: one call of about 10 s for the questions that get one.
-  Retrieval is 2%, so a faster index would not be noticed.
-- Fewer calls, not faster calls, is what has worked so far. A query needs 4 LLM calls on
+- Writing the answer is the cost: one call of about 22 s for the questions that get one.
+  Retrieval is 1%, so a faster index would not be noticed.
+- Fewer calls, not faster calls, is what has worked so far. A query needs 3.5 LLM calls on
   average, and an off-topic question needs no answer call at all.
 - Ollama serves one request at a time by default, so parallel sub-tasks and concurrent users
-  queue inside it. With `OLLAMA_NUM_PARALLEL=4`, 4 concurrent users got 27% more throughput,
-  not 4x: the GPU is the ceiling. [reports/loadtest/history.md](reports/loadtest/history.md)
+  queue inside it. With `OLLAMA_NUM_PARALLEL=4`, 4 concurrent users got 27% more throughput
+  (measured with `llama3.2:3b`), not 4x: the GPU is the ceiling. [reports/loadtest/history.md](reports/loadtest/history.md)
   has those runs and every earlier comparison.
 
 Optimization suggestions:
 
-- **Done: fewer LLM calls, and let Ollama decode in parallel.** The latest step skips `extract_params` when the question does not mention all three parameters: 1.0 → 0.2 calls per query, mean latency 12.6 → 11.3 s, throughput 0.159 → 0.178 q/s (+12%). Earlier steps: batch grading, the distance gate, the LLM-free abstention, a tighter decompose prompt and `OLLAMA_NUM_PARALLEL=4`. All measurements are in `reports/loadtest/history.md`.
-- **Next: stream the answer and cache it.** The `answer` call is 74% of the mean latency. Streaming its tokens into the UI cuts the perceived wait to the first words; a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller quantisation is the lever.
+- **Done: fewer LLM calls, and let Ollama decode in parallel.** Measured with `llama3.2:3b`, the default until then. The latest step skips the compliance-parameter call when the question does not mention all three parameters: 1.0 → 0.2 calls per query, mean latency 12.6 → 11.3 s, throughput 0.159 → 0.178 q/s (+12%). Earlier steps: batch grading, the distance gate, the LLM-free abstention, a tighter decompose prompt and `OLLAMA_NUM_PARALLEL=4`. All measurements are in `reports/loadtest/history.md`.
+- **Next: stream the answer and cache it.** The `answer` call is 49% of the mean latency. Streaming its tokens into the UI cuts the perceived wait to the first words; a cache keyed on the normalised question and the index version skips the whole run for repeated demo questions. Beyond that, a larger GPU or a smaller model is the lever: `llama3.2:3b` had a mean latency of 11.0 s in the same test.
 
 ## Limitations
 
 - Proof of concept: single user, no authentication, no HA or scaling. Keep port 8501 on
   localhost or behind a firewall.
 - The Ollama numbers come from one machine (Apple M4, 24 GB) and one model
-  (`llama3.2:3b`); the 19-question evaluation set is small, and the distance cap and
+  (`qwen3.5:9b`); the 19-question evaluation set is small, and the distance cap and
   prompts were tuned on it, so a held-out set would be needed to confirm the scores.
-- `llama3.2:3b` cannot judge faithfulness reliably, so the answer check is citation-only: it finds a
-  missing or invented source, not a wrong statement about a real one. The evaluation has the same gap:
+- No local model has proved a reliable judge of faithfulness (only `llama3.2:3b` was tried), so the
+  answer check is citation-only: it finds a missing or invented source, not a wrong statement about a real one. The evaluation has the same gap:
   no metric checks the facts in an answer. A stronger local judge with Ragas' `Faithfulness` would close it.
 - The knowledge base is 19 sample documents. Ingestion is incremental and reads Markdown,
   text and PDF, but has no OCR for scanned PDFs and no table extraction.
 - The compliance rules cover three structured parameters (data type, hosting region,
   model type) and two scenarios; anything else in a question is not checked.
+- The model decides whether a question needs the compliance check, and it can be wrong. A question that mentions
+  data, a region and a model without describing a setup ("Which model may we use for customer data in the EU?")
+  can get a verdict on a setup the model assumed. In a manual check, `qwen3.5:9b` did this for 2 of 24 such
+  questions (`llama3.2:3b` for 21) and requested the right check for all 32 questions that did describe a
+  setup. The prompt was tuned with those questions, so expect more errors on new ones. The "Agent steps" panel
+  shows the arguments it used.
 - No conversation memory: each question is answered on its own.
 - The container image is CPU-only and not size- or security-hardened.

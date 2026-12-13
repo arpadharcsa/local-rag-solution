@@ -1,4 +1,4 @@
-"""Reading the ``decompose`` and ``extract_params`` answers of the LLM.
+"""Reading the LLM's ``decompose`` answer and the arguments of its compliance tool call.
 
 A compliance parameter also counts only when the question itself states it: llama3.2:3b
 filled in all three (public, eu-west, third_party_api) for "How do I configure a
@@ -10,26 +10,17 @@ wording; any other question is checked as a planned solution.
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from pydantic import BaseModel, RootModel
+from pydantic import RootModel
 
 from govassist.core import config
 
-from ..compliance.rules import DataType, HostingRegion, ModelType, Scenario
-from ..compliance.tool import DEFAULT_SCENARIO
+from ..compliance.tool import DEFAULT_SCENARIO, Workload
 
 
 class Subtasks(RootModel[list[str]]):
     """The ``decompose`` answer: a JSON list of sub-task strings."""
-
-
-class ComplianceParams(BaseModel):
-    """The ``extract_params`` answer; ``None`` for a value the question does not determine."""
-
-    data_type: DataType | None
-    hosting_region: HostingRegion | None
-    model_type: ModelType | None
-    scenario: Scenario | None = None  # optional: most questions describe a plan, not an incident
 
 
 # parameter -> wording that shows the question talks about it
@@ -53,21 +44,16 @@ def clean_subtasks(answer: Subtasks) -> list[str] | None:
     return subtasks[: config.MAX_SUBTASKS] or None
 
 
-def complete_params(answer: ComplianceParams, question: str) -> dict[str, str]:
-    """The compliance parameters of an ``extract_params`` answer, or ``{}`` when one of the three is missing.
+def checked_arguments(arguments: dict[str, Any], question: str) -> dict[str, str]:
+    """The arguments of the model's compliance tool call, validated against the tool's schema.
 
-    ``scenario`` is ``incident`` only when the answer says so and ``question`` has incident
-    wording, else ``planned_solution``.
+    ``scenario`` stays ``incident`` only when ``question`` has incident wording, else it is
+    ``planned_solution``. Raises ``pydantic.ValidationError`` for a missing or unsupported argument.
     """
-    if answer.data_type is None or answer.hosting_region is None or answer.model_type is None:
-        return {}
-    incident = answer.scenario == "incident" and _INCIDENT_CUE.search(question) is not None
-    return {
-        "data_type": answer.data_type,
-        "hosting_region": answer.hosting_region,
-        "model_type": answer.model_type,
-        "scenario": "incident" if incident else DEFAULT_SCENARIO,
-    }
+    checked: dict[str, str] = Workload.model_validate(arguments).model_dump()
+    if not _INCIDENT_CUE.search(question):
+        checked["scenario"] = DEFAULT_SCENARIO
+    return checked
 
 
 def unstated_params(question: str) -> list[str]:

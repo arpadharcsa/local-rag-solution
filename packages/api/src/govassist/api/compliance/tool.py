@@ -17,23 +17,21 @@ Result::
 Rules whose ``when`` does not match are omitted; the status is ``fail`` when any evaluated
 rule fails. Result order follows the rules.
 
-:data:`compliance_tool` is the LangChain tool the workflow calls: the
-adapter at the edge that takes the parameters as strings, checks them against the shipped
-rules, and returns a missing or unsupported value as data rather than raising::
-
-    {"error": "invalid_parameter", "parameter": <name>, "allowed_values": [...],
-     "message": <readable sentence>}
+:data:`compliance_tool` is the LangChain tool the LLM calls: it checks a workload against the
+shipped rules. Its description and the field descriptions of :class:`Workload` are what the model
+reads, so they are prompt text: run the evaluation again after changing one. A missing or
+unsupported parameter raises ``pydantic.ValidationError``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import Literal, TypedDict
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field
 
-from .rules import ALLOWED_VALUES, DataType, HostingRegion, Matcher, ModelType, Rule, Scenario, load_rules
+from .rules import Conditions, DataType, HostingRegion, ModelType, Rule, Scenario, load_rules
 
 DEFAULT_SCENARIO: Scenario = "planned_solution"
 
@@ -41,10 +39,25 @@ DEFAULT_SCENARIO: Scenario = "planned_solution"
 class Workload(BaseModel):
     """A planned solution or an incident, as the compliance check sees it."""
 
-    data_type: DataType
-    hosting_region: HostingRegion
-    model_type: ModelType
-    scenario: Scenario = DEFAULT_SCENARIO
+    data_type: DataType = Field(
+        description="The data involved: customer_pii whenever it is customer data or personal data."
+    )
+    hosting_region: HostingRegion = Field(
+        description=(
+            "Where the workload runs or the data is stored. EU: eu-west or eu-central. US: us-east. "
+            "India, Asia, or a non-EU region without a name: ap-south."
+        )
+    )
+    model_type: ModelType = Field(
+        description="self_hosted for a model we run ourselves, third_party_api for an external provider's model."
+    )
+    scenario: Scenario = Field(
+        DEFAULT_SCENARIO,
+        description=(
+            "incident only when the question describes something that already happened, such as data exposed "
+            "or sent where it must not be."
+        ),
+    )
 
 
 class RuleResult(TypedDict):
@@ -63,86 +76,37 @@ class ComplianceResult(TypedDict):
     results: list[RuleResult]
 
 
-class InvalidParameter(TypedDict):
-    """The tool's answer to a missing or unsupported parameter."""
-
-    error: Literal["invalid_parameter"]
-    parameter: str
-    allowed_values: list[str]
-    message: str
-
-
-def _matches(matcher: Matcher, values: Mapping[str, str]) -> bool:
-    """True when every field in ``matcher`` has one of its listed values."""
-    return all(values[field] in allowed for field, allowed in matcher.items())
+def _matches(conditions: Conditions, workload: Workload) -> bool:
+    """True when every field of ``workload`` has one of the values ``conditions`` lists for it."""
+    return all(getattr(workload, field) in allowed for field, allowed in conditions)
 
 
 def check_compliance(workload: Workload, rules: Iterable[Rule]) -> ComplianceResult:
     """Evaluate the rules that apply to ``workload``; ``fail`` when any of them fails."""
-    values = workload.model_dump()
     results = [
         RuleResult(
             rule_id=rule.id,
-            passed=_matches(rule.require, values),
+            passed=_matches(rule.require, workload),
             explanation=rule.explanation,
             source=rule.source,
         )
         for rule in rules
-        if _matches(rule.when, values)
+        if _matches(rule.when, workload)
     ]
     status: Literal["pass", "fail"] = "pass" if all(r["passed"] for r in results) else "fail"
     return ComplianceResult(status=status, results=results)
 
 
-def _invalid(parameter: str, value: object) -> InvalidParameter:
-    allowed = ALLOWED_VALUES[parameter]
-    shown = "missing" if value in (None, "") else f"{value!r} is not supported"
-    return InvalidParameter(
-        error="invalid_parameter",
-        parameter=parameter,
-        allowed_values=list(allowed),
-        message=f"Invalid parameter '{parameter}': {shown}. Allowed values: {', '.join(allowed)}.",
-    )
-
-
-def check_parameters(
-    data_type: str | None = None,
-    hosting_region: str | None = None,
-    model_type: str | None = None,
-    scenario: str | None = DEFAULT_SCENARIO,
-) -> ComplianceResult | InvalidParameter:
-    """Check a planned solution or incident against the governance rules.
-
-    Args:
-        data_type: public, internal or customer_pii.
-        hosting_region: eu-west, eu-central, us-east or ap-south.
-        model_type: self_hosted or third_party_api.
-        scenario: planned_solution (default) or incident.
-
-    """
-    params = {
-        "data_type": data_type,
-        "hosting_region": hosting_region,
-        "model_type": model_type,
-        "scenario": DEFAULT_SCENARIO if scenario is None else scenario,
-    }
-    try:
-        workload = Workload.model_validate(params)
-    except ValidationError as exc:
-        parameter = str(exc.errors()[0]["loc"][0])  # fields validate in order: report the first bad one
-        return _invalid(parameter, params[parameter])
-    return check_compliance(workload, load_rules())
+def _check_against_shipped_rules(**parameters: str) -> ComplianceResult:
+    return check_compliance(Workload.model_validate(parameters), load_rules())
 
 
 compliance_tool = StructuredTool.from_function(
-    func=check_parameters,
+    func=_check_against_shipped_rules,
     name="check_compliance",
+    args_schema=Workload,
     description=(
-        "Deterministic governance compliance check for a planned solution or an incident. "
-        "Takes data_type (public | internal | customer_pii), hosting_region "
-        "(eu-west | eu-central | us-east | ap-south), model_type (self_hosted | "
-        "third_party_api) and optional scenario (planned_solution | incident). Returns "
-        "{status: pass|fail, results: [{rule_id, passed, explanation, source}]}, or "
-        "{error: 'invalid_parameter', parameter, allowed_values} for a bad or missing value."
+        "Check a planned solution or an incident against the company's governance rules. "
+        "Returns pass or fail with the rules behind it."
     ),
 )

@@ -84,20 +84,21 @@ def stream(question: str) -> Iterator[dict[str, Any]]:
     """
     try:
         with get_client() as client, client.stream("POST", "/ask/stream", json={"question": question}) as response:
-            if response.status_code != 200:
-                response.read()
-                raise ApiError(f"the API answered HTTP {response.status_code}: {response.text[:200]}")
+            response.raise_for_status()
             for line in response.iter_lines():
-                if not line.strip():
+                line = line.strip()
+                if not line:
                     continue
                 event = json.loads(line)
-                kind = event.get("type")
-                if kind == "update":
-                    yield {event["node"]: _decode(event.get("data") or {})}
-                elif kind == "error":
-                    raise ApiStreamError(event.get("message") or "unknown error", event.get("failed_node") or "")
-                elif kind == "end":
-                    return
+                match event.get("type"):
+                    case "update":
+                        yield {event["node"]: _decode(event.get("data") or {})}
+                    case "error":
+                        raise ApiStreamError(event.get("message") or "unknown error", event.get("failed_node") or "")
+                    case "end":
+                        return
+        raise ApiError("the API ended the stream before the run finished")
+    except httpx.HTTPStatusError as exc:
+        raise ApiError(f"the API answered HTTP {exc.response.status_code}: {exc.response.text[:200]}") from exc
     except httpx.HTTPError as exc:
         raise ApiError(f"cannot reach the API at {api_url()} ({type(exc).__name__}: {exc})") from exc
-    raise ApiError("the API ended the stream before the run finished")

@@ -7,8 +7,6 @@ import time
 from collections.abc import Callable
 from typing import Any, ParamSpec, TypedDict
 
-from langgraph.errors import GraphBubbleUp
-
 from govassist.core.timing import record
 
 from ..state import StepRecord, StepStatus
@@ -52,8 +50,6 @@ def workflow_node(name: str) -> Callable[[NodeFn[P]], NodeFn[P]]:
             start = time.perf_counter()
             try:
                 update = fn(*args, **kwargs)
-            except GraphBubbleUp:  # LangGraph's own control flow, not a failure
-                raise
             except Exception as exc:
                 raise NodeFailedError(name, exc) from exc
             finally:

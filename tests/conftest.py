@@ -24,15 +24,11 @@ def _no_dotenv(monkeypatch):
 def _dummy_llm(monkeypatch):
     """``get_llm()`` serves the dummy instead of connecting to Ollama."""
     from govassist.api import llm
-    from govassist.api.llm import factory
 
-    monkeypatch.setattr(factory, "connect", lambda model, base_url: DummyLLM())
+    monkeypatch.setattr(llm, "connect", lambda model, base_url: DummyLLM())
     # The dummy says "yes" to every chunk: the distance gate decides relevance instead.
     monkeypatch.setenv("GOVASSIST_GRADE_MAX_DISTANCE", DUMMY_RELEVANCE_MAX_DISTANCE)
     monkeypatch.delenv("GOVASSIST_OLLAMA_BASE_URL", raising=False)
-    llm.reset_llm_cache()
-    yield
-    llm.reset_llm_cache()
 
 
 @pytest.fixture(scope="session")

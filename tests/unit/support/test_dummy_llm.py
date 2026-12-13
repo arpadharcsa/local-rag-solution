@@ -1,8 +1,8 @@
 """The test double's contract: the other tests rely on these canned answers."""
 
-from govassist.api.llm import Verdict
+from govassist.api.compliance.tool import compliance_tool
 from govassist.api.rag.grading import Verdicts
-from govassist.api.workflow.parsing import ComplianceParams, Subtasks
+from govassist.api.workflow.parsing import Subtasks
 from tests.support.dummy_llm import DummyLLM
 
 DEMO = (
@@ -14,18 +14,17 @@ DEMO = (
 def test_dummy_is_deterministic():
     client = DummyLLM()
     for kind, prompt in [
-        ("grade", "Question: q\nChunk: c"),
+        ("grade_batch", "Question: q\n\nChunk 1 (a): c"),
         ("rewrite", "q"),
         ("decompose", DEMO),
-        ("extract_params", DEMO),
+        ("request_compliance_check", DEMO),
         ("answer", "- a chunk"),
     ]:
         assert client.invoke(kind, prompt) == client.invoke(kind, prompt)
 
 
-def test_dummy_grade_and_rewrite_contract():
+def test_dummy_rewrite_contract():
     client = DummyLLM()
-    assert client.invoke_structured("grade", "anything", Verdict).yes
     rewritten = client.invoke("rewrite", "q")
     assert rewritten.startswith("q ") and len(rewritten) > 2
     # a second rewrite of the rewritten query adds a different keyword
@@ -44,25 +43,26 @@ def test_dummy_decompose_single_topic_gives_one_subtask():
     assert DummyLLM().invoke_structured("decompose", q, Subtasks).root == [q]
 
 
-def test_dummy_extract_params_demo_question():
-    params = DummyLLM().invoke_structured("extract_params", DEMO, ComplianceParams).model_dump()
-    assert params == {
+def _tool_call(question):
+    return DummyLLM().invoke_tool("request_compliance_check", question, compliance_tool)
+
+
+def test_dummy_calls_the_compliance_tool_for_the_demo_question():
+    assert _tool_call(DEMO) == {
         "data_type": "customer_pii",
         "hosting_region": "us-east",
         "model_type": "third_party_api",
-        "scenario": None,
+        "scenario": "planned_solution",
     }
 
 
-def test_dummy_extract_params_sees_an_incident():
-    question = "Customer PII was exposed in us-east through a third-party model API: what now?"
-    params = DummyLLM().invoke_structured("extract_params", question, ComplianceParams).model_dump()
-    assert params["scenario"] == "incident"
+def test_dummy_tool_call_sees_an_incident():
+    arguments = _tool_call("Customer PII was exposed in us-east through a third-party model API: what now?")
+    assert arguments["scenario"] == "incident"
 
 
-def test_dummy_extract_params_undeterminable_gives_nulls():
-    params = DummyLLM().invoke_structured("extract_params", "How do we rotate secrets?", ComplianceParams).model_dump()
-    assert params == {"data_type": None, "hosting_region": None, "model_type": None, "scenario": None}
+def test_dummy_does_not_call_the_tool_when_a_parameter_is_missing():
+    assert _tool_call("Can we process customer data with a self-hosted model?") is None
 
 
 def test_dummy_answer_is_template_from_chunks():

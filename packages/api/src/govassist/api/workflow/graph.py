@@ -8,7 +8,9 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Send
 
+from govassist.core import config
 from govassist.core.timing import use_accumulator
 
 from ..state import ResearchTask, WorkflowState
@@ -16,25 +18,47 @@ from .nodes import (
     check_completeness,
     collect_rule_evidence,
     decompose,
-    extract_compliance_params,
+    request_compliance_check,
     research_subtask,
     run_compliance_check,
     synthesize_answer,
     verify_answer,
 )
-from .routing import research_sends, route_after_verify, route_to_compliance_or_answer
 from .steps import NodeFailedError
 
-# Worst case: decompose, extract, research, check, compliance, evidence,
+# Worst case: decompose, request, research, check, compliance, evidence,
 # 2 x (answer, verify) = 10 steps.
 RECURSION_LIMIT = 25
 
 
+# ----------------------------------------------------------------- conditional edges
+def research_sends(state: WorkflowState) -> list[Send]:
+    """One parallel ``research_subtask`` branch per sub-task."""
+    return [
+        Send("research_subtask", ResearchTask(index=i, subtask=subtask)) for i, subtask in enumerate(state["subtasks"])
+    ]
+
+
+def route_to_compliance_or_answer(state: WorkflowState) -> str:
+    """After ``check_completeness``: the compliance check when the LLM requested it, else the answer."""
+    if state["compliance_params"]:
+        return "run_compliance_check"
+    return "synthesize_answer"
+
+
+def route_after_verify(state: WorkflowState) -> str:
+    """After ``verify_answer``: one rewrite of an unsupported answer, else the end."""
+    if state["answer_feedback"] and state["answer_attempts"] < config.MAX_ANSWER_DRAFTS:
+        return "synthesize_answer"
+    return END
+
+
+# ----------------------------------------------------------------- wiring and running
 def build_workflow() -> CompiledStateGraph:
     """Compile the main graph (see the package docstring for its shape)."""
     graph = StateGraph(WorkflowState)
     graph.add_node("decompose", decompose)
-    graph.add_node("extract_compliance_params", extract_compliance_params)
+    graph.add_node("request_compliance_check", request_compliance_check)
     graph.add_node("research_subtask", research_subtask, input_schema=ResearchTask)  # gets a Send payload
     graph.add_node("check_completeness", check_completeness)
     graph.add_node("run_compliance_check", run_compliance_check)
@@ -43,8 +67,8 @@ def build_workflow() -> CompiledStateGraph:
     graph.add_node("verify_answer", verify_answer)
 
     graph.add_edge(START, "decompose")
-    graph.add_edge("decompose", "extract_compliance_params")
-    graph.add_conditional_edges("extract_compliance_params", research_sends, ["research_subtask"])
+    graph.add_edge("decompose", "request_compliance_check")
+    graph.add_conditional_edges("request_compliance_check", research_sends, ["research_subtask"])
     graph.add_edge("research_subtask", "check_completeness")
     graph.add_conditional_edges(
         "check_completeness",
@@ -84,7 +108,6 @@ def initial_state(question: str) -> WorkflowState:
         answer="",
         answer_attempts=0,
         answer_feedback=None,
-        verification={"checked": False},
         sources=[],
         steps=[],
     )

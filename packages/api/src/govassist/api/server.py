@@ -82,7 +82,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Log the settings in effect, load the compliance rules, then warm up the embedding model and the index.
 
     Invalid settings raise :class:`config.ConfigError` and a malformed rules file
-    :class:`~govassist.api.compliance.rules.RulesFileError` here, so the API does not start with them.
+    ``pydantic.ValidationError`` here, so the API does not start with them.
     """
     logger.info("Settings: %s", config.get_settings().model_dump_json())
     logger.info("Compliance rules: %d loaded", len(load_rules()))

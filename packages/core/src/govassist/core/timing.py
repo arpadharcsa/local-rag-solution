@@ -1,9 +1,9 @@
-"""Per-run timing accumulator and the ``timed`` decorator.
+"""Per-run timing accumulator and the ``measure`` block.
 
 Stages are free-form strings. Conventions used across the code base:
 
-* ``retrieval``          one ``search_knowledge_base`` call (wrapped with ``timed``)
-* ``llm.<prompt_kind>``  one LLM call (``llm.grade``, ``llm.decompose`` ...)
+* ``retrieval``          one ``search_knowledge_base`` call (in a ``measure`` block)
+* ``llm.<prompt_kind>``  one LLM call (``llm.grade_batch``, ``llm.decompose`` ...)
 * ``<node name>``        one run of a main-workflow node (recorded by ``workflow_node``)
 
 A run installs its own :class:`TimingAccumulator` with :func:`use_accumulator`; code
@@ -15,14 +15,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import functools
 import threading
 import time
-from collections.abc import Callable, Iterator
-from typing import ParamSpec, TypeVar
-
-P = ParamSpec("P")
-R = TypeVar("R")
+from collections.abc import Iterator
 
 
 class TimingAccumulator:
@@ -79,21 +74,11 @@ def record(stage: str, seconds: float) -> None:
     current_accumulator().add(stage, seconds)
 
 
-def timed(stage: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
-    """Decorator: record the wall-clock duration of each call under ``stage``.
-
-    The duration is recorded even when the wrapped function raises.
-    """
-
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            start = time.perf_counter()
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                record(stage, time.perf_counter() - start)
-
-        return wrapper
-
-    return decorator
+@contextlib.contextmanager
+def measure(stage: str) -> Iterator[None]:
+    """Record the wall-clock duration of the block under ``stage``, also when it raises."""
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        record(stage, time.perf_counter() - start)

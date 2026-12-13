@@ -3,14 +3,6 @@
 Every setting an operator or a test may override is a field of :class:`Settings`, read from a
 ``GOVASSIST_<FIELD>`` environment variable or from a ``.env`` file in the working directory
 (a real environment variable wins). ``.env.example`` at the repository root lists them all.
-
-:func:`get_settings` reads them anew on every call (not once at import time), so
-``monkeypatch.setenv`` and the ablation's switches in ``benchmarks/eval/run_eval.py`` take
-effect immediately. A value the application cannot use raises :class:`ConfigError` naming the
-variable, instead of being replaced by the default without a word.
-
-The constants below :class:`Settings` are tuning values of the algorithms, not settings: no
-operator should need to change them.
 """
 
 from __future__ import annotations
@@ -23,6 +15,33 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_PREFIX = "GOVASSIST_"
 _OFF_WORDS = frozenset({"0", "false", "off", "no"})
+
+# --- Fixed constants (not settable) -----------------------------------------
+# Knowledge base / index
+COLLECTION_NAME = "kb_chunks"  # Chroma requires >= 3 chars, so not plain "kb"
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+EMBED_BATCH_SIZE = 64  # chunks embedded and written per batch during ingestion
+CHUNK_MAX_CHARS = 800
+CHUNK_OVERLAP_CHARS = 80
+DOC_TYPE_BY_FOLDER = {
+    "adr": "adr",
+    "runbook": "runbook",
+    "runbooks": "runbook",
+    "policy": "policy",
+    "policies": "policy",
+}
+DEFAULT_DOC_TYPE = "policy"
+KB_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".pdf")  # one loader each in govassist.ingest.documents
+
+# Main workflow
+MAX_SUBTASKS = 4  # a question is split into at most this many research sub-tasks
+MAX_ANSWER_DRAFTS = 2  # the first answer plus at most one rewrite after verify_answer
+
+# RAG subgraph
+TOP_K = 4
+
+# LLM
+OLLAMA_PING_TIMEOUT_SECONDS = 2
 
 
 class ConfigError(ValueError):
@@ -51,7 +70,7 @@ class Settings(BaseSettings):
     )
 
     # --- LLM ----------------------------------------------------------------
-    llm_model: str = Field(default="llama3.2:3b", description="Ollama model name.")
+    llm_model: str = Field(default="qwen3.5:9b", description="Ollama model name.")
     ollama_base_url: str = Field(default="http://localhost:11434", description="Ollama server address.")
     llm_request_timeout: float = Field(default=120.0, ge=1.0, description="Seconds one Ollama completion may take.")
 
@@ -122,30 +141,3 @@ def get_settings() -> Settings:
 def _describe(error: Any) -> str:  # noqa: ANN401 - pydantic_core.ErrorDetails is a TypedDict
     variable = ENV_PREFIX + "_".join(str(part) for part in error["loc"]).upper()
     return f"{variable}: {error['msg']} (got {error['input']!r})"
-
-
-# --- Fixed constants (not settable) -----------------------------------------
-# Knowledge base / index
-COLLECTION_NAME = "kb_chunks"  # Chroma requires >= 3 chars, so not plain "kb"
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
-EMBED_BATCH_SIZE = 64  # chunks embedded and written per batch during ingestion
-CHUNK_MAX_CHARS = 800
-CHUNK_OVERLAP_CHARS = 80
-DOC_TYPE_BY_FOLDER = {
-    "adr": "adr",
-    "runbook": "runbook",
-    "runbooks": "runbook",
-    "policy": "policy",
-    "policies": "policy",
-}
-DEFAULT_DOC_TYPE = "policy"
-KB_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".pdf")  # one loader each in govassist.ingest.documents
-
-# Main workflow
-MAX_SUBTASKS = 4  # a question is split into at most this many research sub-tasks
-
-# RAG subgraph
-TOP_K = 4
-
-# LLM
-OLLAMA_PING_TIMEOUT_SECONDS = 2

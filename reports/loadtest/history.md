@@ -1,14 +1,52 @@
 # Load-test history
 
 Earlier measurements and the optimisations they led to. The current numbers are in
-[report.html](report.html) and [report_stats.csv](report_stats.csv). All runs: `llama3.2:3b` on Ollama, Apple M4 (24 GB), queries sampled
-from `benchmarks/eval/questions.yaml` with seed 42.
+[report.html](report.html) and [report_stats.csv](report_stats.csv). All runs: Ollama on an Apple M4 (24 GB), queries sampled
+from `benchmarks/eval/questions.yaml` with seed 42. Every section below the first one used `llama3.2:3b`.
 
 Compare runs only within one section: code, machine load and report format changed between them.
 
+## 2026-12-12: `qwen3.5:9b` replaces `llama3.2:3b`
+
+The default model changed for better answers, not for speed. The tool-call prompt changed with it, and the
+output limit of `answer` went from 700 to 1000 tokens. Same 100 questions, concurrency 2,
+`OLLAMA_NUM_PARALLEL=4`, one Locust run each, some hours apart:
+
+| | `llama3.2:3b` | `qwen3.5:9b` (current) |
+|---|---|---|
+| Mean latency of `/ask` | 11.0 s | 38.2 s |
+| p50 | 11 s | 34 s |
+| p95 | 25 s | 88 s |
+| Max | 27.4 s | 103.4 s |
+| Throughput | 0.181 q/s | 0.052 q/s |
+| Errors | 0 | 0 |
+| LLM calls / query | 4.0 | 3.5 |
+| `answer` s / query | 8.29 | 18.58 |
+| `grade_batch` s / query | 1.79 | 10.41 |
+| `decompose` s / query | 1.28 | 9.89 |
+
+The answer takes about twice as long, the short calls six to eight times, so they are now a larger share of
+the latency. Why the model was chosen: README, "LLM setup and trade-offs".
+
+## 2026-12-12: the LLM calls the compliance tool
+
+The `extract_params` call (JSON output) became `request_compliance_check`, a tool call with `compliance_tool` bound to
+the model. Same 100 questions, concurrency 2, `OLLAMA_NUM_PARALLEL=4`, one Locust run each, some hours apart:
+
+| | `extract_params` | `request_compliance_check` |
+|---|---|---|
+| Calls / query | 0.19 | 0.19 |
+| Mean seconds / call | 1.96 | 1.93 |
+| Mean latency of `/ask` | 12.1 s | 11.0 s |
+| Throughput | 0.165 q/s | 0.181 q/s |
+| Errors | 0 | 0 |
+
+The tool call costs the same as the JSON call. The lower total latency is not its effect: the unchanged calls
+(`answer`, `grade_batch`) were faster too, so it is the load of the machine.
+
 ## 2026-12-12: from in-process calls to Locust over HTTP
 
-The load test now sends HTTP requests to the API with Locust. Every section below was measured with the
+The load test now sends HTTP requests to the API with Locust. Every section below this one was measured with the
 earlier script, which called `workflow.run` in-process. Its last run and the first Locust run, on the same
 workflow code and with the same 100 questions, at concurrency 2 and `OLLAMA_NUM_PARALLEL=4`:
 

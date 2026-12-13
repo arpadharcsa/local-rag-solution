@@ -36,6 +36,7 @@ EXAMPLES = [
     "Check compliance: public data, eu-west, self-hosted model.",
     "What is our runbook when an LLM leaks PII, and which policy does it break?",
 ]
+TITLE = "AI Governance Assistant"
 SUBTITLE = (
     "Ask across ADRs, runbooks and policies. "
     "Every answer shows the agent's steps, its sources and a compliance verdict."
@@ -182,7 +183,7 @@ def _sidebar(llm_status: dict[str, Any] | None) -> None:
 # ------------------------------------------------------------------------------- page
 def main() -> None:
     """Render the page for one Streamlit script run."""
-    st.set_page_config(page_title="GovAssist", layout="wide")
+    st.set_page_config(page_title=TITLE, layout="wide")
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending", None)
 
@@ -191,7 +192,7 @@ def main() -> None:
     messages = st.session_state.messages
 
     _sidebar(llm_status)
-    st.title("GovAssist")
+    st.title(TITLE)
     st.caption(SUBTITLE)
 
     for message in messages:
